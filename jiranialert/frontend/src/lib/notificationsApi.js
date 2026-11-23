@@ -1,20 +1,21 @@
-import { auth, ensureAnonymous } from './firebase'
+import { ensureAnonymous } from './firebase'
+import { getActiveAuth, getActiveUser } from './auth'
 
 import { getFunctionsBaseUrl } from './backendBase'
 
 const BACKEND_URL = getFunctionsBaseUrl()
 
 async function waitForAuthReady() {
-  if (!auth) return null
-  if (auth.currentUser) return auth.currentUser
+  const activeUser = getActiveUser()
+  if (activeUser) return activeUser
   await ensureAnonymous()
-  return auth.currentUser
+  return getActiveUser()
 }
 
 async function callBackend(endpoint, method = 'GET', body = null) {
   if (!BACKEND_URL) throw new Error('Backend is not configured')
   await waitForAuthReady()
-  const token = await auth.currentUser?.getIdToken()
+  const token = await getActiveUser()?.getIdToken()
   if (!token) throw new Error('Not authenticated')
 
   const options = {

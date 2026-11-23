@@ -614,6 +614,100 @@ async function getResponderProfiles() {
   return [...profiles.values()]
 }
 
+function getResponderSpecialties(profile) {
+  const values = [
+    profile.responderCategory,
+    profile.specialization,
+    ...(Array.isArray(profile.responderCategories) ? profile.responderCategories : []),
+    ...(Array.isArray(profile.specialties) ? profile.specialties : []),
+  ]
+  return [...new Set(values.filter(Boolean).map((value) => String(value).trim().toLowerCase()))]
+}
+
+function emergencyCategoriesForType(type) {
+  const normalized = String(type || '').trim().toLowerCase()
+  if (normalized === 'medical') return ['medical', 'general']
+  if (normalized === 'security' || normalized === 'crime' || normalized === 'police') return ['security', 'police', 'general']
+  if (normalized === 'fire') return ['fire', 'rescue', 'general']
+  if (normalized === 'accident') return ['medical', 'rescue', 'general']
+  if (normalized === 'flood' || normalized === 'disaster') return ['rescue', 'fire', 'medical', 'general']
+  if (normalized === 'emergency') return ['general']
+  return ['general']
+}
+
+async function getEligibleResponderProfiles(type, estateId = '') {
+  const profiles = await getResponderProfiles()
+  const categories = emergencyCategoriesForType(type)
+  return profiles.filter((profileSnapshot) => {
+    const profile = profileSnapshot.data ? profileSnapshot.data() : profileSnapshot
+    const role = normalizeRole(profile.role) || normalizeRole(profile.accountType)
+    if (role !== 'responder') return false
+    const status = String(profile.accountStatus || '').trim().toLowerCase()
+    if (['deactivated', 'suspended', 'pending_verification', 'rejected'].includes(status)) return false
+    if (profile.emailVerified === false && status === 'pending_verification') return false
+    if (estateId && profile.estateId && String(profile.estateId) !== String(estateId)) return false
+    const specialties = getResponderSpecialties(profile)
+    return specialties.length === 0 || specialties.some((specialty) => categories.includes(specialty))
+  }).map((profileSnapshot) => ({
+    id: profileSnapshot.id,
+    ...(profileSnapshot.data ? profileSnapshot.data() : profileSnapshot),
+  }))
+}
+
+async function sendResponderPushNotifications(profiles, report) {
+  const tokens = [...new Set(profiles.flatMap((profile) => {
+    const values = [
+      ...(Array.isArray(profile.fcmTokens) ? profile.fcmTokens : []),
+      ...(Array.isArray(profile.notificationTokens) ? profile.notificationTokens : []),
+      profile.fcmToken,
+    ]
+    return values.filter((token) => typeof token === 'string' && token.trim()).map((token) => token.trim())
+  }))]
+  if (!tokens.length) return { attempted: false, sent: 0, failed: 0, reason: 'No registered responder devices' }
+
+  try {
+    const response = await admin.messaging().sendEachForMulticast({
+      tokens,
+      notification: {
+        title: `New ${report.type || 'Emergency'} incident`,
+        body: `${report.severity || 'Emergency'} severity at ${report.location || 'reported location'}`,
+      },
+      data: {
+        reportId: String(report.id || ''),
+        category: String(report.type || 'Emergency'),
+        url: `/responder/incidents/${String(report.id || '')}`,
+      },
+      android: { priority: 'high' },
+      webpush: { fcmOptions: { link: `/responder/incidents/${String(report.id || '')}` } },
+    })
+
+    const invalidTokens = new Set()
+    response.responses.forEach((item, index) => {
+      if (!item.success) {
+        const code = item.error?.code || ''
+        if (code.includes('registration-token-not-registered') || code.includes('invalid-registration-token')) {
+          invalidTokens.add(tokens[index])
+        }
+      }
+    })
+    if (invalidTokens.size) {
+      await Promise.all(profiles.map((profile) => {
+        const profileTokens = [
+          ...(Array.isArray(profile.fcmTokens) ? profile.fcmTokens : []),
+          ...(Array.isArray(profile.notificationTokens) ? profile.notificationTokens : []),
+        ]
+        return db.collection('profiles').doc(profile.id).set({
+          fcmTokens: profileTokens.filter((token) => !invalidTokens.has(token)),
+        }, { merge: true })
+      }))
+    }
+    return { attempted: true, sent: response.successCount, failed: response.failureCount }
+  } catch (error) {
+    console.error('FCM delivery failed:', error)
+    return { attempted: true, sent: 0, failed: tokens.length, reason: error?.message || 'FCM delivery failed' }
+  }
+}
+
 function sendError(res, error) {
   const status = error.status || 500
   if (status === 500) {
@@ -1258,6 +1352,7 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
     const estateId = typeof body.estateId === 'string' ? body.estateId.trim().slice(0, 120) : ''
     const estateName = typeof body.estateName === 'string' ? body.estateName.trim().slice(0, 160) : ''
     const houseNumber = typeof body.houseNumber === 'string' ? body.houseNumber.trim().slice(0, 80) : ''
+    const responderCategory = typeof body.responderCategory === 'string' ? body.responderCategory.trim().slice(0, 40) : ''
     const now = serverTimestampValue()
     const profileRef = db.collection('profiles').doc(user.uid)
     const notificationRef = db.collection('notifications').doc()
@@ -1292,6 +1387,7 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
           ...(estateId ? { estateId } : {}),
           ...(estateName ? { estateName, jurisdictionName: estateName } : {}),
           ...(houseNumber ? { houseNumber } : {}),
+          ...(responderCategory ? { responderCategory, responderCategories: [responderCategory] } : {}),
           accountStatus: emailVerified ? 'active' : 'pending_verification',
           emailVerified,
           authProvider: 'password',
@@ -1324,6 +1420,13 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
     }
 
     const saved = await profileRef.get()
+    const pushNotifications = await sendResponderPushNotifications(responderProfiles, {
+      id: reportRef.id,
+      type,
+      location,
+      severity,
+    })
+
     res.status(201).json({
       ok: true,
       profile: saved.data(),
@@ -1341,7 +1444,7 @@ exports.createEmergencyReport = onRequest({ region: 'us-central1' }, async (req,
 
   try {
     requireMethod(req, 'POST')
-    const user = await requireUser(req)
+    const user = await optionalUser(req)
     const body = req.body || {}
 
     const type = requiredString(body.type, 'type')
@@ -1349,7 +1452,7 @@ exports.createEmergencyReport = onRequest({ region: 'us-central1' }, async (req,
     const location = requiredString(body.location, 'location')
     const description = requiredString(body.description, 'description')
     const severity = typeof body.severity === 'string' ? body.severity.trim() : 'Medium'
-    const isAnonymousUser = user.firebase?.sign_in_provider === 'anonymous'
+    const isAnonymousUser = Boolean(user?.firebase?.sign_in_provider === 'anonymous')
     const anonymous = isAnonymousUser || Boolean(body.anonymous)
     const evidenceUrl = typeof body.evidenceUrl === 'string' && body.evidenceUrl.trim() !== '' ? body.evidenceUrl.trim() : null
     const notify = Array.isArray(body.notify) ? body.notify : []
@@ -1365,23 +1468,25 @@ exports.createEmergencyReport = onRequest({ region: 'us-central1' }, async (req,
     // The authenticated uid remains server-side only so the reporter can track their own report.
     const reporterName = anonymous ? '' : submittedReporterName
     const reporterPhone = anonymous ? '' : submittedReporterPhone
-    const reporterEmail = anonymous ? null : (user.email || suppliedReporterEmail || null)
+    const reporterEmail = anonymous ? null : (user?.email || suppliedReporterEmail || null)
     const publicLocation = anonymous ? 'Exact location shared privately with emergency responders' : location
     const locationCoordinates = body.locationCoordinates
       && Number.isFinite(body.locationCoordinates.latitude)
       && Number.isFinite(body.locationCoordinates.longitude)
       ? { latitude: body.locationCoordinates.latitude, longitude: body.locationCoordinates.longitude }
       : null
-    const reporterProfile = await db.collection('profiles').doc(user.uid).get().catch(() => null)
+    const reporterProfile = user?.uid
+      ? await db.collection('profiles').doc(user.uid).get().catch(() => null)
+      : null
     const estateId = reporterProfile?.data?.()?.estateId || null
 
     const now = serverTimestampValue()
     const reportRef = db.collection('reports').doc()
     const alertRef = db.collection('alerts').doc(reportRef.id)
     const notificationRef = db.collection('notifications').doc()
-    const responderProfiles = await getResponderProfiles()
+    const responderProfiles = await getEligibleResponderProfiles(type, estateId)
     const responderNotificationRefs = responderProfiles
-      .filter((profile) => profile.id !== user.uid)
+      .filter((profile) => profile.id !== user?.uid)
       .map((profile) => ({ recipientId: profile.id, ref: db.collection('notifications').doc() }))
 
     await db.runTransaction(async (transaction) => {
@@ -1396,7 +1501,8 @@ exports.createEmergencyReport = onRequest({ region: 'us-central1' }, async (req,
         status: 'Pending',
         evidenceUrl: evidenceUrl || null,
         notify: notify || [],
-        reporterId: user.uid,
+        reporterId: user?.uid || null,
+        guestIdentifier: user ? null : String(body.guestIdentifier || '').trim().slice(0, 120) || null,
         reporterEmail,
         reporterName,
         reporterPhone,
@@ -1422,14 +1528,16 @@ exports.createEmergencyReport = onRequest({ region: 'us-central1' }, async (req,
         updatedAt: now,
       })
 
-      transaction.set(notificationRef, {
-        recipientId: user.uid,
-        title: 'Report received',
-        message: `Your ${type.toLowerCase()} report has been submitted.`,
-        reportId: reportRef.id,
-        read: false,
-        createdAt: now,
-      })
+      if (user?.uid) {
+        transaction.set(notificationRef, {
+          recipientId: user.uid,
+          title: 'Report received',
+          message: `Your ${type.toLowerCase()} report has been submitted.`,
+          reportId: reportRef.id,
+          read: false,
+          createdAt: now,
+        })
+      }
 
       responderNotificationRefs.forEach(({ recipientId, ref }) => {
         transaction.set(ref, {
@@ -1468,6 +1576,7 @@ exports.createEmergencyReport = onRequest({ region: 'us-central1' }, async (req,
       alertId: alertRef.id,
       notificationId: notificationRef.id,
       responderNotifications: responderNotificationRefs.length,
+      pushNotifications,
       emailNotifications,
       report: savedReport.exists ? { id: reportRef.id, ...savedReport.data() } : { id: reportRef.id, type, title, location, description, severity, anonymous, evidenceUrl, notify },
     })
@@ -1496,7 +1605,7 @@ exports.activateEmergency = onRequest({ region: 'us-central1' }, async (req, res
     const now = serverTimestampValue()
     const reportRef = db.collection('reports').doc()
     const alertRef = db.collection('alerts').doc(reportRef.id)
-    const responderProfiles = await getResponderProfiles()
+    const responderProfiles = await getEligibleResponderProfiles('Emergency')
     const responderNotifications = responderProfiles
       .filter((profile) => profile.id !== user?.uid)
       .map((profile) => ({ recipientId: profile.id, ref: db.collection('notifications').doc() }))
@@ -1547,6 +1656,12 @@ exports.activateEmergency = onRequest({ region: 'us-central1' }, async (req, res
       }))
     })
 
+    const pushNotifications = await sendResponderPushNotifications(responderProfiles, {
+      id: reportRef.id,
+      type: 'Emergency',
+      location: locationCoordinates ? `${locationCoordinates.latitude}, ${locationCoordinates.longitude}` : 'Location unavailable',
+      severity: 'Critical',
+    })
     const confirmationToken = crypto.randomBytes(24).toString('base64url')
     res.status(201).json({
       emergencyId: reportRef.id,
@@ -1555,6 +1670,7 @@ exports.activateEmergency = onRequest({ region: 'us-central1' }, async (req, res
       confirmationToken,
       status: 'ACTIVE',
       responderNotifications: responderNotifications.length,
+      pushNotifications,
     })
   } catch (error) {
     sendError(res, error)
@@ -1753,17 +1869,20 @@ exports.listEmergencyReports = onRequest({ region: 'us-central1' }, async (req, 
       query = db
         .collection('reports')
         .where('reporterId', '==', user.uid)
-        .orderBy('createdAt', 'desc')
         .limit(limit)
     }
 
     const snapshot = await query.get()
-    res.json({
-      reports: snapshot.docs.map((doc) => ({
+    const reports = snapshot.docs.map((doc) => ({
         id: doc.id,
         ...doc.data(),
-      })),
+      }))
+    reports.sort((left, right) => {
+      const leftTime = left.createdAt?.toMillis ? left.createdAt.toMillis() : new Date(left.createdAt || 0).getTime()
+      const rightTime = right.createdAt?.toMillis ? right.createdAt.toMillis() : new Date(right.createdAt || 0).getTime()
+      return rightTime - leftTime
     })
+    res.json({ reports })
   } catch (error) {
     sendError(res, error)
   }
@@ -1846,10 +1965,19 @@ exports.acceptIncident = onRequest({ region: 'us-central1' }, async (req, res) =
     const now = serverTimestampValue()
 
     await db.runTransaction(async (transaction) => {
-      const report = await transaction.get(reportRef)
-      if (!report.exists) {
+      const reportSnap = await transaction.get(reportRef)
+      if (!reportSnap.exists) {
         const error = new Error('Incident not found')
         error.status = 404
+        throw error
+      }
+      const report = reportSnap.data() || {}
+      if (report.assignedResponderId) {
+        if (report.assignedResponderId === user.uid) {
+          return
+        }
+        const error = new Error('This incident is already assigned to another responder')
+        error.status = 409
         throw error
       }
 
@@ -1872,6 +2000,11 @@ exports.acceptIncident = onRequest({ region: 'us-central1' }, async (req, res) =
         { merge: true },
       )
       transaction.set(alertRef, { status: 'Accepted', updatedAt: now }, { merge: true })
+      transaction.set(db.collection('profiles').doc(user.uid), {
+        activeAssignmentId: reportId,
+        activeAssignmentTitle: report.title || `${report.type || 'Emergency'} incident`,
+        updatedAt: now,
+      }, { merge: true })
     })
 
     const saved = await reportRef.get()
@@ -2438,6 +2571,11 @@ exports.updateUserProfile = onRequest({ region: 'us-central1' }, async (req, res
     if (typeof body.fullName === 'string') updates.fullName = body.fullName.trim()
     if (typeof body.phoneNumber === 'string') updates.phoneNumber = body.phoneNumber.trim()
     if (typeof body.residentialArea === 'string') updates.residentialArea = body.residentialArea.trim()
+    if (typeof body.responderCategory === 'string') updates.responderCategory = body.responderCategory.trim().slice(0, 40)
+    if (Array.isArray(body.responderCategories)) updates.responderCategories = body.responderCategories.filter((value) => typeof value === 'string').map((value) => value.trim()).filter(Boolean).slice(0, 20)
+    if (Array.isArray(body.specialties)) updates.specialties = body.specialties.filter((value) => typeof value === 'string').map((value) => value.trim()).filter(Boolean).slice(0, 20)
+    if (typeof body.fcmToken === 'string') updates.fcmToken = body.fcmToken.trim().slice(0, 500)
+    if (Array.isArray(body.fcmTokens)) updates.fcmTokens = body.fcmTokens.filter((value) => typeof value === 'string').map((value) => value.trim()).filter(Boolean).slice(0, 20)
     if (typeof body.profileImageUrl === 'string') updates.profileImageUrl = body.profileImageUrl
     if (typeof body.theme === 'string') {
       const theme = body.theme.trim().toLowerCase()
@@ -2452,6 +2590,19 @@ exports.updateUserProfile = onRequest({ region: 'us-central1' }, async (req, res
       const alertTone = body.alertTone.trim()
       if (['Gentle', 'Loud', 'Siren'].includes(alertTone)) updates.alertTone = alertTone
     }
+    if (typeof body.showProfile === 'boolean') updates.showProfile = body.showProfile
+    if (typeof body.hideActivityStatus === 'boolean') updates.hideActivityStatus = body.hideActivityStatus
+    if (typeof body.emergencyAlerts === 'boolean') updates.emergencyAlerts = body.emergencyAlerts
+    if (typeof body.nearbyIncidents === 'boolean') updates.nearbyIncidents = body.nearbyIncidents
+    if (typeof body.smsNotifications === 'boolean') updates.smsNotifications = body.smsNotifications
+    if (typeof body.emailNotifications === 'boolean') updates.emailNotifications = body.emailNotifications
+    if (typeof body.pushNotifications === 'boolean') updates.pushNotifications = body.pushNotifications
+    if (typeof body.communityUpdates === 'boolean') updates.communityUpdates = body.communityUpdates
+    if (typeof body.autoDetect === 'boolean') updates.autoDetect = body.autoDetect
+    if (typeof body.shareLiveLocation === 'boolean') updates.shareLiveLocation = body.shareLiveLocation
+    if (typeof body.anonymousReporting === 'boolean') updates.anonymousReporting = body.anonymousReporting
+    if (typeof body.frequency === 'string') updates.frequency = body.frequency.trim().slice(0, 40)
+    if (Number.isFinite(Number(body.radius))) updates.radius = Math.max(0, Math.min(100000, Number(body.radius)))
     if (typeof body.shiftStatus === 'string' && ['Online', 'Busy', 'Offline'].includes(body.shiftStatus)) updates.shiftStatus = body.shiftStatus
     if (typeof body.handoverNote === 'string') updates.handoverNote = body.handoverNote.trim().slice(0, 4000)
     // Role and account status are security-sensitive fields. They can only be

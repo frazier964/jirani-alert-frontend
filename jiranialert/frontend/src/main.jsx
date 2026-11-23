@@ -5,6 +5,7 @@ import './index.css'
 import AnnouncementBar from './components/AnnouncementBar'
 import EmergencyButton from './components/EmergencyButton'
 import LogoutToast from './components/LogoutToast'
+import ConnectionStatus from './components/ConnectionStatus'
 import Layout from './components/Layout'
 import { initAuthListener } from './lib/auth'
 
@@ -28,6 +29,7 @@ const Notifications = lazy(() => import('./pages/resident/Notifications'))
 const Reports = lazy(() => import('./pages/resident/Reports'))
 const Messages = lazy(() => import('./pages/resident/Messages'))
 const EmergencyContacts = lazy(() => import('./pages/resident/EmergencyContacts'))
+const SafetyTips = lazy(() => import('./pages/resident/SafetyTips'))
 const Profile = lazy(() => import('./pages/resident/Profile'))
 const ResponderDashboard = lazy(() => import('./pages/responder/ResponderDashboard'))
 const ResponderWorkspacePage = lazy(() => import('./pages/responder/ResponderWorkspacePage'))
@@ -66,6 +68,7 @@ function AppRoutes() {
       <AnnouncementBar />
       <EmergencyButton />
       <LogoutToast />
+      <ConnectionStatus />
       <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/" element={<Home />} />
@@ -95,8 +98,10 @@ function AppRoutes() {
             <Route path="/resident/map" element={<LiveMap />} />
             <Route path="/resident/notifications" element={<Notifications />} />
             <Route path="/resident/reports" element={<Reports />} />
+            <Route path="/resident/reports/:id" element={<AlertDetails />} />
             <Route path="/resident/messages" element={<Messages />} />
             <Route path="/resident/contacts" element={<EmergencyContacts />} />
+            <Route path="/resident/safety-tips" element={<SafetyTips />} />
             <Route path="/resident/profile" element={<Profile />} />
 
             <Route path="/responder/dashboard" element={<ResponderDashboard />} />

@@ -44,7 +44,7 @@ const sidebarItems = [
   { label: 'Community Feed', to: '/resident/notifications', icon: MessageSquare },
   { label: 'Messages', to: '/resident/notifications', icon: FileText },
   { label: 'My Reports', to: '/resident/notifications', icon: FileText },
-  { label: 'Safety Tips', to: '/resident/contacts', icon: LifeBuoy },
+  { label: 'Safety Tips', to: '/resident/safety-tips', icon: LifeBuoy },
   { label: 'Settings', to: '/resident/profile', icon: Settings2 },
 ]
 

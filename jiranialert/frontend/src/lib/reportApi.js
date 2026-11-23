@@ -67,7 +67,7 @@ export async function uploadEvidenceFile(file) {
 }
 
 export async function createReport(payload) {
-  return callBackend('createEmergencyReport', 'POST', payload)
+  return callOptionalBackend('createEmergencyReport', payload)
 }
 
 export async function listReports(limit = 10) {

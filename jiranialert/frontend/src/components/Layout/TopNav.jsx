@@ -7,6 +7,7 @@ import Avatar from '../UI/Avatar'
 import { logout as logoutUser, getCurrentUser } from '../../lib/auth'
 import LogoutConfirmModal from '../LogoutConfirmModal'
 import { setLogoutNotice } from '../LogoutToast'
+import { listNotifications } from '../../lib/notificationsApi'
 
 const sidebarItems = [
   { label: 'Dashboard', to: '/resident/dashboard', icon: LayoutDashboard },
@@ -15,29 +16,8 @@ const sidebarItems = [
   { label: 'Notifications', to: '/resident/notifications', icon: MessageSquare },
   { label: 'Messages', to: '/resident/messages', icon: FileText },
   { label: 'My Reports', to: '/resident/reports', icon: FileText },
-  { label: 'Safety Tips', to: '/resident/contacts', icon: LifeBuoy },
+  { label: 'Safety Tips', to: '/resident/safety-tips', icon: LifeBuoy },
   { label: 'Settings', to: '/resident/profile', icon: Settings2 },
-]
-
-const notificationPreview = [
-  {
-    id: 'community-watch',
-    title: 'Community watch patrol',
-    body: 'Patrol begins near Gate 2 at 7:00 PM.',
-    time: '5m ago',
-  },
-  {
-    id: 'medical-check',
-    title: 'Medical alert resolved',
-    body: 'First responders cleared the Kilimani case.',
-    time: '21m ago',
-  },
-  {
-    id: 'weather-update',
-    title: 'Weather advisory',
-    body: 'Heavy rain expected around Nairobi tonight.',
-    time: '1h ago',
-  },
 ]
 
 export default function TopNav() {
@@ -45,9 +25,12 @@ export default function TopNav() {
   const [profileOpen, setProfileOpen] = useState(false)
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [profileImage, setProfileImage] = useState(null)
+  const [notificationItems, setNotificationItems] = useState([])
+  const [notificationLoading, setNotificationLoading] = useState(true)
   const notificationsRef = useRef(null)
   const profileRef = useRef(null)
   const navigate = useNavigate()
+  const unreadNotificationCount = notificationItems.filter((item) => item.read !== true).length
 
   useEffect(() => {
     // Load user profile image from current user
@@ -62,6 +45,23 @@ export default function TopNav() {
     }
     window.addEventListener('jiranialert_profile_updated', handler)
     return () => window.removeEventListener('jiranialert_profile_updated', handler)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    listNotifications(5)
+      .then((data) => {
+        if (active) setNotificationItems(Array.isArray(data?.notifications) ? data.notifications : [])
+      })
+      .catch(() => {
+        if (active) setNotificationItems([])
+      })
+      .finally(() => {
+        if (active) setNotificationLoading(false)
+      })
+    return () => {
+      active = false
+    }
   }, [])
 
   useEffect(() => {
@@ -133,7 +133,11 @@ export default function TopNav() {
                   aria-label="Notifications"
                 >
                   <Bell className="h-5 w-5" />
-                  <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#E53935] px-1 text-[11px] font-bold text-white">0</span>
+                  {unreadNotificationCount > 0 ? (
+                    <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#E53935] px-1 text-[11px] font-bold text-white">
+                      {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
+                    </span>
+                  ) : null}
                 </button>
 
                 <AnimatePresence>
@@ -153,25 +157,37 @@ export default function TopNav() {
                             <p className="text-sm font-black text-slate-950">Notifications</p>
                             <p className="mt-0.5 text-xs text-slate-500">Latest resident updates</p>
                           </div>
-                          <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-bold text-slate-500">0 new</span>
+                          <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-bold text-slate-500">
+                            {unreadNotificationCount} unread
+                          </span>
                         </div>
 
                         <div className="max-h-72 overflow-y-auto p-2 scrollbar-custom">
-                          {notificationPreview.map((item) => (
-                            <Link
-                              key={item.id}
-                              to="/resident/notifications"
-                              className="block rounded-xl px-3 py-2.5 transition-colors hover:bg-slate-50"
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-bold text-slate-900">{item.title}</p>
-                                  <p className="mt-1 line-clamp-2 text-xs leading-5 text-slate-500">{item.body}</p>
+                          {notificationLoading ? (
+                            <p className="px-3 py-6 text-center text-xs text-slate-500">Loading notifications...</p>
+                          ) : notificationItems.length === 0 ? (
+                            <p className="px-3 py-6 text-center text-xs text-slate-500">No notifications yet.</p>
+                          ) : (
+                            notificationItems.map((item) => (
+                              <Link
+                                key={item.id}
+                                to="/resident/notifications"
+                                className="block rounded-xl px-3 py-2.5 transition-colors hover:bg-slate-50"
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <p className="truncate text-sm font-bold text-slate-900">{item.title || 'Notification'}</p>
+                                    <p className="mt-1 line-clamp-2 text-xs leading-5 text-slate-500">
+                                      {item.message || 'Open notification details.'}
+                                    </p>
+                                  </div>
+                                  {item.read !== true ? (
+                                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-red-500" aria-label="Unread" />
+                                  ) : null}
                                 </div>
-                                <span className="shrink-0 text-[11px] font-semibold text-slate-400">{item.time}</span>
-                              </div>
-                            </Link>
-                          ))}
+                              </Link>
+                            ))
+                          )}
                         </div>
 
                         <Link

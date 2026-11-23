@@ -12,6 +12,8 @@ import { getFunctionsBaseUrl } from './backendBase'
 
 const CURRENT_KEY = 'jiranialert_current'
 const ROLE_CACHE_KEY = 'jiranialert_role_cache'
+const ACCOUNT_PREFERENCES_KEY = 'jiranialert_account_preferences'
+const PROFILE_UPDATE_QUEUE_KEY = 'jiranialert_profile_update_queue'
 const BACKEND_URL = getFunctionsBaseUrl()
 const VALID_ACCOUNT_ROLES = new Set(['resident', 'responder', 'admin'])
 let backendAvailabilityPromise = null
@@ -37,8 +39,34 @@ function emitProfileUpdated(profile) {
 
 export function cacheCurrentUserProfile(profile) {
   setCurrentUserLocal(profile)
+  cacheAccountPreferences(profile)
   emitProfileUpdated(profile)
   return profile
+}
+
+function getAccountPreferences(profile) {
+  return {
+    theme: profile?.theme === 'dark' ? 'dark' : 'light',
+    highContrast: profile?.highContrast === true,
+    textSize: ['Small', 'Medium', 'Large'].includes(profile?.textSize) ? profile.textSize : 'Medium',
+  }
+}
+
+function cacheAccountPreferences(profile) {
+  if (!profile) return
+  try {
+    localStorage.setItem(ACCOUNT_PREFERENCES_KEY, JSON.stringify(getAccountPreferences(profile)))
+  } catch (e) {
+    // ignore storage failures
+  }
+}
+
+export function getCachedAccountPreferences() {
+  try {
+    return { theme: 'light', highContrast: false, textSize: 'Medium', ...(JSON.parse(localStorage.getItem(ACCOUNT_PREFERENCES_KEY) || '{}') || {}) }
+  } catch (e) {
+    return { theme: 'light', highContrast: false, textSize: 'Medium' }
+  }
 }
 
 function getRoleCache() {
@@ -108,7 +136,7 @@ async function saveRoleIndexForUser({ user, role, displayName = '', firstName = 
   )
 }
 
-async function saveProfileForUser({ user, role, displayName = '', firstName = '', lastName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', accountStatus = 'pending_verification' }) {
+async function saveProfileForUser({ user, role, displayName = '', firstName = '', lastName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', responderCategory = '', accountStatus = 'pending_verification' }) {
   const normalizedRole = normalizeAccountRole(role) || 'resident'
   const normalizedEmail = getEmailRoleId(user?.email)
   if (!firestore || !user?.uid) return null
@@ -129,6 +157,7 @@ async function saveProfileForUser({ user, role, displayName = '', firstName = ''
     ...(estateId ? { estateId: String(estateId).trim() } : {}),
     ...(estateName ? { estateName: String(estateName).trim(), jurisdictionName: String(estateName).trim() } : {}),
     ...(houseNumber ? { houseNumber: String(houseNumber).trim() } : {}),
+    ...(responderCategory ? { responderCategory: String(responderCategory).trim(), responderCategories: [String(responderCategory).trim()] } : {}),
     accountStatus,
     emailVerified: Boolean(user.emailVerified),
     authProvider: 'password',
@@ -162,7 +191,7 @@ async function getRoleIndexForEmail(email) {
   return normalizeAccountRole(data.role) ? data : null
 }
 
-export async function repairExistingSignupProfile({ email, password, role, displayName, firstName = '', lastName = '', fullName = '' }) {
+export async function repairExistingSignupProfile({ email, password, role, displayName, firstName = '', lastName = '', fullName = '', responderCategory = '' }) {
   const normalizedEmail = getEmailRoleId(email)
   const normalizedPassword = String(password || '')
   const normalizedRole = normalizeAccountRole(role)
@@ -179,6 +208,7 @@ export async function repairExistingSignupProfile({ email, password, role, displ
       firstName,
       lastName,
       fullName,
+      responderCategory,
       accountStatus: user.emailVerified ? 'active' : 'pending_verification',
     })
     setCachedRoleForEmail(user.email, normalizedRole)
@@ -236,6 +266,11 @@ async function waitForAuthReady() {
 }
 
 export function getActiveUser() {
+  if (prodAuth?.currentUser?.emailVerified) return prodAuth.currentUser
+  if (isEmulatorAuthActive()) {
+    if (auth?.currentUser) return auth.currentUser
+  }
+  if (isEmulatorAuthActive() && auth?.currentUser?.emailVerified) return auth.currentUser
   if (isEmulatorAuthActive() && auth?.currentUser) return auth.currentUser
   // In explicit emulator mode, a production verification link can leave an
   // old emulator session beside the verified production session. Prefer the
@@ -246,6 +281,8 @@ export function getActiveUser() {
 }
 
 export function getActiveAuth() {
+  if (prodAuth?.currentUser?.emailVerified) return prodAuth
+  if (auth?.currentUser?.emailVerified) return auth
   if (isEmulatorAuthActive()) return auth
   if (auth?.currentUser?.emailVerified) return auth
   if (prodAuth?.currentUser?.emailVerified) return prodAuth
@@ -398,7 +435,7 @@ export function getCurrentUser() {
   }
 }
 
-export async function registerUser({ email, password, role = 'resident', firstName = '', lastName = '', displayName = '', fullName = '', estateId = '', estateName = '', houseNumber = '' }) {
+export async function registerUser({ email, password, role = 'resident', firstName = '', lastName = '', displayName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', responderCategory = '' }) {
   if (!auth) throw new Error('Firebase not configured')
   const usingEmulators = await waitForFirebaseReady()
   const normalizedEmail = String(email || '').trim().toLowerCase()
@@ -466,6 +503,7 @@ export async function registerUser({ email, password, role = 'resident', firstNa
           estateId,
           estateName,
           houseNumber,
+          responderCategory,
           role,
           ...(estateId ? { estateId } : {}),
           ...(estateName ? { estateName } : {}),
@@ -529,6 +567,7 @@ export async function registerUser({ email, password, role = 'resident', firstNa
   setCachedRoleForEmail(user.email, profile.role || role)
 
   setCurrentUserLocal(profile)
+  cacheAccountPreferences(profile)
   emitProfileUpdated(profile)
 
   try {
@@ -544,6 +583,20 @@ export async function registerUser({ email, password, role = 'resident', firstNa
   }
 }
 
+async function refreshEmailVerificationState(user) {
+  if (!user) return false
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await user.reload()
+      if (user.emailVerified) return true
+    } catch (e) {
+      // Continue with a short retry; Auth verification can arrive after the link is opened.
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 350))
+  }
+  return Boolean(user.emailVerified)
+}
+
 export async function loginUser({ email, password }) {
   if (!auth) throw new Error('Firebase not configured')
   await waitForFirebaseReady()
@@ -551,18 +604,24 @@ export async function loginUser({ email, password }) {
   const normalizedPassword = String(password || '')
   let cred
   let authError = null
-  let authSource = 'emulator'
-  try {
-    cred = await signInWithEmailAndPassword(auth, normalizedEmail, normalizedPassword)
-  } catch (e) {
-    authError = e
-    if (prodAuth) {
-      try {
-        cred = await signInWithEmailAndPassword(prodAuth, normalizedEmail, normalizedPassword)
-        authSource = 'production'
-      } catch (prodError) {
-        authError = prodError
-      }
+  let authSource = 'production'
+
+  // Production verification is the durable account state. Prefer it before
+  // emulator Auth, especially after an email verification link is opened.
+  if (prodAuth) {
+    try {
+      cred = await signInWithEmailAndPassword(prodAuth, normalizedEmail, normalizedPassword)
+    } catch (prodError) {
+      authError = prodError
+    }
+  }
+
+  if (!cred && auth) {
+    try {
+      cred = await signInWithEmailAndPassword(auth, normalizedEmail, normalizedPassword)
+      authSource = 'emulator'
+    } catch (e) {
+      authError = e
     }
   }
 
@@ -584,12 +643,25 @@ export async function loginUser({ email, password }) {
     throw err
   }
   let user = cred.user
+  await refreshEmailVerificationState(user)
 
-  if (!user.emailVerified && authSource === 'emulator' && prodAuth) {
+  if (!user.emailVerified && authSource === 'production' && auth) {
+    try {
+      const emulatorCred = await signInWithEmailAndPassword(auth, normalizedEmail, normalizedPassword)
+      const emulatorUser = emulatorCred.user
+      await refreshEmailVerificationState(emulatorUser)
+      if (emulatorUser.emailVerified) {
+        authSource = 'emulator'
+        user = emulatorUser
+      }
+    } catch (emulatorError) {
+      // Keep the production verification requirement below if emulator fallback is unavailable.
+    }
+  } else if (!user.emailVerified && authSource === 'emulator' && prodAuth) {
     try {
       const prodCred = await signInWithEmailAndPassword(prodAuth, normalizedEmail, normalizedPassword)
       const prodUser = prodCred.user
-      await prodUser.reload()
+      await refreshEmailVerificationState(prodUser)
       if (prodUser.emailVerified) {
         authSource = 'production'
         user = prodUser
@@ -628,6 +700,7 @@ export async function loginUser({ email, password }) {
       role: resolvedCachedRole,
     }
     setCurrentUserLocal(profile)
+    cacheAccountPreferences(profile)
     emitProfileUpdated(profile)
     return { ...profile, authSource }
   }
@@ -738,7 +811,12 @@ export async function loginUser({ email, password }) {
   }
 
   const resolvedProfileRole = resolveAccountRole(profile)
-  const resolvedRole = tokenRole || resolvedProfileRole || normalizeAccountRole(user?.role) || cachedRole || cachedEmailRole
+  const resolvedRole =
+    resolvedProfileRole ||
+    cachedRole ||
+    cachedEmailRole ||
+    tokenRole ||
+    normalizeAccountRole(user?.role)
 
   if (!normalizeAccountRole(profile.role) && resolvedRole && (!profile.email || profile.email === user.email)) {
     profile = {
@@ -795,6 +873,7 @@ export async function loginUser({ email, password }) {
 
 export async function logout() {
   await Promise.all([auth, prodAuth].filter(Boolean).map((provider) => fbSignOut(provider).catch(() => null)))
+  cacheAccountPreferences(getCurrentUser())
   setCurrentUserLocal(null)
   emitProfileUpdated(null)
 }
@@ -849,6 +928,60 @@ export async function deleteCurrentUserAccount() {
   await logout()
 }
 
+function queueProfileUpdates(updates) {
+  try {
+    const queued = JSON.parse(localStorage.getItem(PROFILE_UPDATE_QUEUE_KEY) || '{}') || {}
+    localStorage.setItem(PROFILE_UPDATE_QUEUE_KEY, JSON.stringify({ ...queued, ...(updates || {}) }))
+  } catch (e) {
+    // ignore storage failures
+  }
+}
+
+function takeQueuedProfileUpdates() {
+  try {
+    const queued = JSON.parse(localStorage.getItem(PROFILE_UPDATE_QUEUE_KEY) || '{}') || {}
+    return queued && typeof queued === 'object' ? queued : {}
+  } catch (e) {
+    return {}
+  }
+}
+
+function clearQueuedProfileUpdates() {
+  try {
+    localStorage.removeItem(PROFILE_UPDATE_QUEUE_KEY)
+  } catch (e) {
+    // ignore storage failures
+  }
+}
+
+export async function flushQueuedProfileUpdates() {
+  const queued = takeQueuedProfileUpdates()
+  if (!Object.keys(queued).length) return null
+  await waitForAuthReady()
+  const current = getActiveUser()
+  if (!current) return null
+  const token = await current.getIdToken().catch(() => null)
+  if (!BACKEND_URL || !token) return null
+
+  const response = await fetch(`${BACKEND_URL}/updateUserProfile`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(queued),
+  }).catch(() => null)
+  if (!response?.ok) return null
+
+  const data = await response.json().catch(() => ({}))
+  clearQueuedProfileUpdates()
+  const profile = data?.profile
+    ? { id: current.uid, email: current.email, ...(getCurrentUser() || {}), ...(data.profile || {}) }
+    : { id: current.uid, email: current.email, ...(getCurrentUser() || {}), ...queued }
+  cacheCurrentUserProfile(profile)
+  return profile
+}
+
 export async function updateCurrentUserProfile(updates) {
   await waitForAuthReady()
 
@@ -868,6 +1001,7 @@ export async function updateCurrentUserProfile(updates) {
   if (!backendOnline) {
     const local = getCurrentUser() || { id: uid, email: current.email }
     const merged = { ...local, ...updates, id: uid, email: current.email }
+    queueProfileUpdates(updates)
     return cacheCurrentUserProfile(merged)
   }
 
@@ -890,12 +1024,14 @@ export async function updateCurrentUserProfile(updates) {
       }
       const profile = data?.profile ? { id: uid, email: current.email, ...(data.profile || {}) } : { id: uid, email: current.email }
       setCurrentUserLocal(profile)
+      cacheAccountPreferences(profile)
       emitProfileUpdated(profile)
       return profile
     } catch (e) {
       // If backend request fails, keep a local profile so the UI can continue.
       const local = getCurrentUser() || { id: uid, email: current.email }
       const merged = { ...local, ...updates, id: uid, email: current.email }
+      queueProfileUpdates(updates)
       return cacheCurrentUserProfile(merged)
     }
   }

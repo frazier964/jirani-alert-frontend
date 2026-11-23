@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CalendarClock, Check, Circle, Save } from 'lucide-react'
-import { auth } from '../../lib/firebase'
+import { getActiveUser } from '../../lib/auth'
 import { listTeamMembers, updateAvailability, updateResponderProfile } from '../../lib/responderWorkspaceApi'
 import { ResponderShell } from './ResponderComponents'
 
@@ -14,7 +14,8 @@ export default function ShiftWorkspacePage() {
   const load = async () => {
     try {
       const response = await listTeamMembers()
-      const current = (response.members || []).find((member) => member.id === auth.currentUser?.uid)
+      const activeUser = getActiveUser()
+      const current = (response.members || []).find((member) => member.id === activeUser?.uid)
       if (current) {
         setProfile(current)
         setNote(current.handoverNote || '')

@@ -2,19 +2,21 @@ import { useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { getIdTokenResult, onAuthStateChanged } from 'firebase/auth'
 import TopNav from './Layout/TopNav'
-import { getActiveUser, getCurrentUser, resolveAccountRole, normalizeAccountRole } from '../lib/auth'
+import { getActiveUser, getCachedAccountPreferences, getCurrentUser, resolveAccountRole, normalizeAccountRole } from '../lib/auth'
 import { auth, prodAuth } from '../lib/firebase'
 
 const TEXT_SIZE_OPTIONS = new Set(['Small', 'Medium', 'Large'])
 
 function applyAccountPreferences(profile) {
   if (typeof document === 'undefined') return
+  const cachedPreferences = getCachedAccountPreferences()
+  const accountProfile = profile || cachedPreferences
 
   const root = document.documentElement
-  const appearance = profile?.settings?.appearance || {}
-  const theme = (profile?.theme || appearance.theme) === 'dark' ? 'dark' : 'light'
-  const highContrast = profile?.highContrast === true || appearance.highContrast === true
-  const textSizeValue = profile?.textSize || appearance.textSize
+  const appearance = accountProfile?.settings?.appearance || {}
+  const theme = (accountProfile?.theme || appearance.theme) === 'dark' ? 'dark' : 'light'
+  const highContrast = accountProfile?.highContrast === true || appearance.highContrast === true
+  const textSizeValue = accountProfile?.textSize || appearance.textSize
   const textSize = TEXT_SIZE_OPTIONS.has(textSizeValue) ? textSizeValue : 'Medium'
 
   root.dataset.accountTheme = theme
@@ -65,7 +67,11 @@ export default function Layout() {
       const profile = getCurrentUser()
       const cachedRole = resolveAccountRole(profile)
       const tokenResult = user ? await getIdTokenResult(user, true).catch(() => null) : null
-      const role = normalizeAccountRole(tokenResult?.claims?.role) || normalizeAccountRole(user?.role) || cachedRole
+      const role =
+        cachedRole ||
+        normalizeAccountRole(profile?.accountType) ||
+        normalizeAccountRole(tokenResult?.claims?.role) ||
+        normalizeAccountRole(user?.role)
       setAuthChecked(true)
       if (!user) {
         navigate('/login', { replace: true })

@@ -20,6 +20,7 @@ export default function SignUp() {
     role: 'resident',
     estateId: '',
     estateName: '',
+    responderCategory: 'General',
   })
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
@@ -61,6 +62,7 @@ export default function SignUp() {
     if (!formData.confirmPassword) newErrors.confirmPassword = 'Confirm password'
     else if (formData.password !== formData.confirmPassword) newErrors.confirmPassword = 'Passwords do not match'
     if (formData.role === 'admin' && !formData.estateId.trim()) newErrors.estateId = 'Estate ID is required for local admins'
+    if (formData.role === 'responder' && !formData.responderCategory.trim()) newErrors.responderCategory = 'Responder category is required'
 
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
@@ -83,8 +85,10 @@ export default function SignUp() {
         lastName: formData.lastName,
         displayName: formData.firstName,
         fullName: `${formData.firstName} ${formData.lastName}`.trim(),
+        responderCategory: formData.responderCategory,
         estateId: formData.estateId,
         estateName: formData.estateName,
+        responderCategory: formData.role === 'responder' ? formData.responderCategory : '',
       })
 
       const verificationInfo = user.verificationEmail || { sent: false, reason: 'Verification email status not available' }
@@ -317,6 +321,23 @@ export default function SignUp() {
                     Choose the role that matches how you will use Jirani Alert.
                   </p>
                 </motion.div>
+
+                {formData.role === 'responder' && (
+                  <motion.div variants={itemVariants}>
+                    <label className="block text-sm font-semibold text-black/80 mb-2">Responder Category</label>
+                    <select
+                      name="responderCategory"
+                      value={formData.responderCategory}
+                      onChange={handleChange}
+                      className="w-full px-6 py-4 rounded-2xl bg-white text-gray-800 font-medium focus:outline-none transition-all duration-300 hover:shadow-lg focus:ring-2 focus:ring-blue-300"
+                    >
+                      {['General', 'Medical', 'Security', 'Police', 'Fire', 'Rescue', 'Disaster'].map((category) => (
+                        <option key={category} value={category}>{category}</option>
+                      ))}
+                    </select>
+                    <p className="mt-2 text-xs text-black/70">You will receive incidents matched to this emergency specialization.</p>
+                  </motion.div>
+                )}
 
                 {formData.role === 'admin' && (
                   <motion.div variants={itemVariants} className="grid gap-3 sm:grid-cols-2">

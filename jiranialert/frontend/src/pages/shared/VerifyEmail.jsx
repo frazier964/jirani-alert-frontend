@@ -52,6 +52,11 @@ export default function VerifyEmail() {
           
           if (verified) {
             setMessage('Email verified successfully. Redirecting you to your dashboard...')
+            try {
+              await verificationAuth?.currentUser?.reload()
+            } catch (reloadError) {
+              // The login page will retry verification state before allowing access.
+            }
           } else {
             setMessage('This verification link is invalid or has expired. Please request a new verification email.')
             return

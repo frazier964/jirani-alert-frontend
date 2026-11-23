@@ -39,6 +39,42 @@ function stringValue(value, maxLength = 120) {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : ''
 }
 
+function isEligibleResponder(profile) {
+  if (String(profile.role || profile.accountType || '').toLowerCase() !== 'responder') return false
+  const status = String(profile.accountStatus || '').toLowerCase()
+  if (['deactivated', 'suspended', 'pending_verification', 'rejected'].includes(status)) return false
+  if (profile.emailVerified === false && status === 'pending_verification') return false
+  return true
+}
+
+async function sendPushNotifications(db, profiles, reportId) {
+  const tokens = [...new Set(profiles.flatMap((profile) => {
+    const values = [
+      ...(Array.isArray(profile.fcmTokens) ? profile.fcmTokens : []),
+      ...(Array.isArray(profile.notificationTokens) ? profile.notificationTokens : []),
+      profile.fcmToken,
+    ]
+    return values.filter((token) => typeof token === 'string' && token.trim()).map((token) => token.trim())
+  }))]
+  if (!tokens.length) return { attempted: false, sent: 0, failed: 0, reason: 'No registered responder devices' }
+
+  try {
+    const response = await admin.messaging().sendEachForMulticast({
+      tokens,
+      notification: {
+        title: 'ACTIVE emergency alert',
+        body: 'A hold-to-alert emergency was activated. Open the incident queue immediately.',
+      },
+      data: { reportId: String(reportId), category: 'Emergency', url: `/responder/incidents/${String(reportId)}` },
+      android: { priority: 'high' },
+      webpush: { fcmOptions: { link: `/responder/incidents/${String(reportId)}` } },
+    })
+    return { attempted: true, sent: response.successCount, failed: response.failureCount }
+  } catch (error) {
+    return { attempted: true, sent: 0, failed: tokens.length, reason: error?.message || 'FCM delivery failed' }
+  }
+}
+
 module.exports = async function triggerEmergency(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   const origin = req.headers.origin
@@ -93,10 +129,14 @@ module.exports = async function triggerEmergency(req, res) {
     const alternateProfiles = await db.collection('profiles').where('accountType', 'in', ['responder', 'admin']).get().catch(() => ({ docs: [] }))
     const responders = new Map()
     profiles.docs.concat(alternateProfiles.docs).forEach((profile) => responders.set(profile.id, profile))
-    const responderNotifications = [...responders.keys()]
+    const responderNotifications = [...responders.entries()]
+      .filter(([, profile]) => isEligibleResponder(profile.data()))
+      .map(([recipientId]) => recipientId)
       .filter((recipientId) => recipientId !== user?.uid)
       .map((recipientId) => ({ recipientId, ref: db.collection('notifications').doc() }))
-
+    const eligibleResponderProfiles = [...responders.entries()]
+      .filter(([, profile]) => isEligibleResponder(profile.data()))
+      .map(([id, profile]) => ({ id, ...profile.data() }))
     await db.runTransaction(async (transaction) => {
       const activation = await transaction.get(activationRef)
       if (activation.exists) {
@@ -153,11 +193,15 @@ module.exports = async function triggerEmergency(req, res) {
     })
 
     const reportId = existingReportId || reportRef.id
+    const pushNotifications = existingReportId
+      ? { attempted: false, sent: 0, failed: 0, reason: 'Already activated' }
+      : await sendPushNotifications(db, eligibleResponderProfiles, reportId)
     return res.status(existingReportId ? 200 : 201).json({
       emergencyId: reportId,
       reportId,
       status: 'ACTIVE',
       alreadyActivated: Boolean(existingReportId),
+      pushNotifications,
     })
   } catch (error) {
     const status = error.status || 500

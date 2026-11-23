@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import {
   getPublicReport,
+  getReport,
   listPublicAlerts,
   updatePublicAlert,
 } from '../../lib/reportApi'
@@ -62,11 +63,15 @@ export default function AlertDetails() {
       try {
         let result
         try {
-          result = await getPublicReport(id)
+          result = await getReport(id)
         } catch {
-          const listed = await listPublicAlerts()
-          const match = (listed?.alerts || []).find((item) => item.id === id || toSlug(item) === id)
-          if (match) result = { report: match }
+          try {
+            result = await getPublicReport(id)
+          } catch {
+            const listed = await listPublicAlerts()
+            const match = (listed?.alerts || []).find((item) => item.id === id || toSlug(item) === id)
+            if (match) result = { report: match }
+          }
         }
         if (!cancelled) setAlert(result?.report || getLocalAlert(id))
       } catch (loadError) {
@@ -118,7 +123,7 @@ export default function AlertDetails() {
           <AlertCircle className="mx-auto h-12 w-12 text-slate-400" />
           <h1 className="mt-4 text-2xl font-black">Alert not found</h1>
           <p className="mt-2 text-slate-600">{error || 'This alert may have been removed.'}</p>
-          <Link to="/alerts" className="mt-6 inline-flex rounded-xl bg-blue-600 px-4 py-3 font-bold text-white hover:bg-blue-700">
+          <Link to={window.location.pathname.startsWith('/resident/') ? '/resident/reports' : '/alerts'} className="mt-6 inline-flex rounded-xl bg-blue-600 px-4 py-3 font-bold text-white hover:bg-blue-700">
             Go to reports
           </Link>
         </section>
@@ -132,7 +137,7 @@ export default function AlertDetails() {
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-6 text-slate-900 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-5xl">
-        <Link to="/alerts" className="mb-5 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-600 shadow-sm hover:text-slate-900">
+        <Link to={window.location.pathname.startsWith('/resident/') ? '/resident/reports' : '/alerts'} className="mb-5 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-600 shadow-sm hover:text-slate-900">
           <ArrowLeft className="h-4 w-4" /> Back to reports
         </Link>
 

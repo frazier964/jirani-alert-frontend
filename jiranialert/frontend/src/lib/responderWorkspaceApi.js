@@ -1,14 +1,20 @@
-import { auth, ensureAnonymous } from './firebase'
+import { ensureAnonymous } from './firebase'
+import { getActiveUser } from './auth'
 import { getFunctionsBaseUrl } from './backendBase'
 
 const BACKEND_URL = getFunctionsBaseUrl()
 
 async function request(endpoint, method = 'GET', body = null) {
   if (!BACKEND_URL) throw new Error('Backend is not configured')
-  if (!auth?.currentUser) await ensureAnonymous()
+  let activeUser = getActiveUser()
+  if (!activeUser) {
+    await ensureAnonymous()
+    activeUser = getActiveUser()
+  }
 
   const send = async (forceRefresh = false) => {
-    const token = await auth?.currentUser?.getIdToken(forceRefresh)
+    activeUser = getActiveUser() || activeUser
+    const token = await activeUser?.getIdToken(forceRefresh)
     if (!token) throw new Error('You must be signed in to use the responder workspace')
     return fetch(`${BACKEND_URL}/${endpoint}`, {
       method,

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Link, useNavigate } from 'react-router-dom'
 import {
@@ -16,71 +16,39 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { getCurrentUser, resolveAccountRole } from '../../lib/auth'
-
-const reportsSeed = [
-  {
-    id: 'r-1',
-    title: 'Fire incident reported near South B Estate',
-    type: 'Fire',
-    location: 'South B Estate, Nairobi',
-    date: '2025-05-07',
-    time: '14:32',
-    status: 'Resolved',
-    severity: 'Critical',
-    icon: Flame,
-    description: 'Smoke reported from building complex. Authorities notified and incident resolved.',
-  },
-  {
-    id: 'r-2',
-    title: 'Medical emergency at Kilimani Roundabout',
-    type: 'Medical',
-    location: 'Kilimani Roundabout, Nairobi',
-    date: '2025-05-06',
-    time: '09:15',
-    status: 'Resolved',
-    severity: 'High',
-    icon: HeartPulse,
-    description: 'Resident required urgent assistance. Ambulance dispatched and situation stabilized.',
-  },
-  {
-    id: 'r-3',
-    title: 'Suspicious vehicle at Gate 2',
-    type: 'Crime',
-    location: 'Estate Gate 2',
-    date: '2025-05-05',
-    time: '22:48',
-    status: 'Under Review',
-    severity: 'Medium',
-    icon: ShieldAlert,
-    description: 'Unusual vehicle activity reported. Security team investigating the incident.',
-  },
-  {
-    id: 'r-4',
-    title: 'Road accident near main entrance',
-    type: 'Accident',
-    location: 'Main Entrance, Estate',
-    date: '2025-05-04',
-    time: '16:22',
-    status: 'Pending',
-    severity: 'High',
-    icon: Car,
-    description: 'Vehicle collision reported. Responders en route to the scene.',
-  },
-  {
-    id: 'r-5',
-    title: 'Hazard reported in common area',
-    type: 'Other',
-    location: 'Community Hall',
-    date: '2025-05-03',
-    time: '11:45',
-    status: 'Resolved',
-    severity: 'Medium',
-    icon: AlertTriangle,
-    description: 'Structural hazard identified and maintenance team alerted.',
-  },
-]
+import { listReports } from '../../lib/reportApi'
 
 const tabs = ['All', 'Pending', 'Under Review', 'Resolved']
+
+function normalizeStatus(status) {
+  const value = String(status || '').toLowerCase()
+  if (value === 'resolved' || value === 'completed' || value === 'closed') return 'Resolved'
+  if (value === 'under review' || value === 'review' || value === 'investigating' || value === 'responding') return 'Under Review'
+  return 'Pending'
+}
+
+function getReportIcon(type) {
+  if (type === 'Fire') return Flame
+  if (type === 'Medical') return HeartPulse
+  if (type === 'Crime' || type === 'Security') return ShieldAlert
+  if (type === 'Accident') return Car
+  return AlertTriangle
+}
+
+function timestampParts(value) {
+  if (!value) return { date: 'Recently', time: '' }
+  const timestamp = typeof value._seconds === 'number'
+    ? value._seconds * 1000
+    : typeof value.seconds === 'number'
+      ? value.seconds * 1000
+      : value
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return { date: 'Recently', time: '' }
+  return {
+    date: date.toLocaleDateString(),
+    time: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  }
+}
 
 function statusTone(status) {
   if (status === 'Resolved') return 'bg-emerald-100 text-emerald-700 border-emerald-200'
@@ -105,9 +73,37 @@ function getBackDestination() {
 export default function Reports() {
   const [activeTab, setActiveTab] = useState('All')
   const [searchQuery, setSearchQuery] = useState('')
-  const [reports] = useState(reportsSeed)
+  const [reports, setReports] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const navigate = useNavigate()
   const backDestination = getBackDestination()
+
+  useEffect(() => {
+    let active = true
+    async function loadReports() {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await listReports(100)
+        if (!active) return
+        const backendReports = (Array.isArray(data?.reports) ? data.reports : []).map((report) => ({
+          ...report,
+          status: normalizeStatus(report.status),
+          icon: getReportIcon(report.type),
+        }))
+        setReports(backendReports)
+      } catch (loadError) {
+        if (active) setError(loadError?.message || 'Could not load your submitted reports.')
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void loadReports()
+    return () => {
+      active = false
+    }
+  }, [])
 
   const filteredReports = useMemo(() => {
     return reports.filter((item) => {
@@ -168,22 +164,22 @@ export default function Reports() {
 
               <div className="grid gap-2 sm:grid-cols-2 lg:w-full lg:max-w-2xl">
                 <div className="grid gap-2 sm:grid-cols-2 lg:col-span-2 lg:grid-cols-3">
-                  <div className="rounded-3xl border border-white/15 bg-white/10 p-3 backdrop-blur">
+                  <button type="button" onClick={() => setActiveTab('All')} className="rounded-3xl border border-white/15 bg-white/10 p-3 text-left backdrop-blur transition hover:bg-white/15">
                   <p className="text-xs uppercase tracking-[0.18em] text-white/70">Total</p>
                   <p className="mt-2 text-2xl font-black">{stats.total}</p>
-                </div>
-                  <div className="rounded-3xl border border-white/15 bg-white/10 p-3 backdrop-blur">
+                </button>
+                  <button type="button" onClick={() => setActiveTab('Pending')} className="rounded-3xl border border-white/15 bg-white/10 p-3 text-left backdrop-blur transition hover:bg-white/15">
                   <p className="text-xs uppercase tracking-[0.18em] text-white/70">Pending</p>
                   <p className="mt-2 text-2xl font-black text-blue-300">{stats.pending}</p>
-                </div>
-                  <div className="rounded-3xl border border-white/15 bg-white/10 p-3 backdrop-blur">
+                </button>
+                  <button type="button" onClick={() => setActiveTab('Under Review')} className="rounded-3xl border border-white/15 bg-white/10 p-3 text-left backdrop-blur transition hover:bg-white/15">
                   <p className="text-xs uppercase tracking-[0.18em] text-white/70">Under Review</p>
                   <p className="mt-2 text-2xl font-black text-amber-300">{stats.underReview}</p>
-                </div>
-                  <div className="rounded-3xl border border-white/15 bg-white/10 p-3 backdrop-blur">
+                </button>
+                  <button type="button" onClick={() => setActiveTab('Resolved')} className="rounded-3xl border border-white/15 bg-white/10 p-3 text-left backdrop-blur transition hover:bg-white/15">
                   <p className="text-xs uppercase tracking-[0.18em] text-white/70">Resolved</p>
                   <p className="mt-2 text-2xl font-black text-emerald-300">{stats.resolved}</p>
-                  </div>
+                  </button>
                 </div>
               </div>
             </div>
@@ -231,7 +227,15 @@ export default function Reports() {
 
           {/* Reports List */}
           <div className="space-y-3">
-            {filteredReports.length === 0 ? (
+            {loading ? (
+              <div className="rounded-[26px] border border-white/80 bg-white/90 p-8 text-center text-slate-500 shadow-[0_24px_60px_rgba(15,23,42,0.1)]">
+                Loading submitted reports...
+              </div>
+            ) : error ? (
+              <div role="alert" className="rounded-[26px] border border-red-200 bg-red-50 p-6 text-center text-red-700 shadow-sm">
+                {error}
+              </div>
+            ) : filteredReports.length === 0 ? (
               <motion.div
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -246,6 +250,7 @@ export default function Reports() {
             ) : (
               filteredReports.map((report, index) => {
                 const Icon = report.icon
+                const parts = timestampParts(report.createdAt)
                 return (
                   <motion.article
                     key={report.id}
@@ -277,7 +282,7 @@ export default function Reports() {
                             </span>
                             <span className="inline-flex items-center gap-1">
                               <Clock3 className="h-3.5 w-3.5" />
-                              {report.date} at {report.time}
+                              {parts.date}{parts.time ? ` at ${parts.time}` : ''}
                             </span>
                           </div>
                         </div>
@@ -289,7 +294,7 @@ export default function Reports() {
                         </span>
                         <button
                           type="button"
-                          onClick={() => navigate(`/alerts/${report.id}`)}
+                          onClick={() => navigate(`/resident/reports/${report.id}`)}
                           className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50 transition-colors"
                         >
                           View Details

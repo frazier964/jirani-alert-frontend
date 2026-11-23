@@ -192,18 +192,30 @@ export default function Notifications() {
               </div>
 
               <div className="grid grid-cols-3 gap-2 sm:min-w-[360px]">
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter('All')}
+                  className="rounded-2xl border border-slate-200 bg-slate-50 p-3 text-left transition hover:border-slate-300 hover:bg-white"
+                >
                   <p className="text-xs font-bold uppercase text-slate-500">Total</p>
                   <p className="mt-1 text-2xl font-black">{enrichedItems.length}</p>
-                </div>
-                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter('Unread')}
+                  className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-left transition hover:border-amber-300 hover:bg-amber-100"
+                >
                   <p className="text-xs font-bold uppercase text-amber-700">Unread</p>
                   <p className="mt-1 text-2xl font-black text-amber-700">{unreadCount}</p>
-                </div>
-                <div className="rounded-2xl border border-red-200 bg-red-50 p-3">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter('Emergency')}
+                  className="rounded-2xl border border-red-200 bg-red-50 p-3 text-left transition hover:border-red-300 hover:bg-red-100"
+                >
                   <p className="text-xs font-bold uppercase text-red-700">Alerts</p>
                   <p className="mt-1 text-2xl font-black text-red-700">{emergencyCount}</p>
-                </div>
+                </button>
               </div>
             </div>
           </section>

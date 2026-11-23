@@ -1,21 +1,22 @@
 import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore'
 import { auth, ensureAnonymous, firestore, waitForFirebaseReady } from './firebase'
 import { getFunctionsBaseUrl } from './backendBase'
+import { getActiveUser } from './auth'
 
 const BACKEND_URL = getFunctionsBaseUrl()
 
 async function waitForAuthReady() {
-  if (!auth) return null
-  if (auth.currentUser) return auth.currentUser
+  const activeUser = getActiveUser()
+  if (activeUser) return activeUser
   await ensureAnonymous()
-  return auth.currentUser
+  return getActiveUser()
 }
 
 async function callResponderBackend(endpoint, method = 'GET', body = null) {
   if (!BACKEND_URL) throw new Error('Backend is not configured')
   const request = async (forceRefresh = false) => {
     await waitForAuthReady()
-    const token = await auth.currentUser?.getIdToken(forceRefresh)
+    const token = await getActiveUser()?.getIdToken(forceRefresh)
     if (!token) throw new Error('Not authenticated')
 
     const options = {

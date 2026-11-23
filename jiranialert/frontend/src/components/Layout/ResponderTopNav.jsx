@@ -303,7 +303,12 @@ export default function ResponderTopNav() {
                 <Settings2 className="h-5 w-5" />
               </button>
 
-              <div className="relative" ref={profileRef}>
+              <div
+                className="relative"
+                ref={profileRef}
+                onMouseEnter={() => setProfileOpen(true)}
+                onMouseLeave={() => setProfileOpen(false)}
+              >
                 <button
                   type="button"
                   onClick={() => setProfileOpen((value) => !value)}
