@@ -10,6 +10,7 @@ export default function ConnectionStatus() {
 
   useEffect(() => {
     let disposed = false
+    let wasOffline = !navigator.onLine
 
     async function verifyBackend() {
       if (!navigator.onLine) {
@@ -35,15 +36,18 @@ export default function ConnectionStatus() {
       if (backendOnline) {
         await flushQueuedProfileUpdates()
         setStatus('online')
+        wasOffline = false
         setShowBackOnline(true)
         window.setTimeout(() => setShowBackOnline(false), 5000)
         window.dispatchEvent(new CustomEvent('jiranialert_connection_restored'))
       } else {
+        wasOffline = true
         setStatus('offline')
       }
     }
 
     function handleOffline() {
+      wasOffline = true
       setStatus('offline')
     }
 
@@ -51,8 +55,14 @@ export default function ConnectionStatus() {
     window.addEventListener('offline', handleOffline)
 
     if (!navigator.onLine) setStatus('offline')
-    timerRef.current = window.setInterval(() => {
-      if (navigator.onLine) void verifyBackend()
+    timerRef.current = window.setInterval(async () => {
+      if (!navigator.onLine) return
+      const backendOnline = await verifyBackend()
+      if (!disposed && backendOnline && wasOffline) await handleOnline()
+      else if (!disposed && !backendOnline) {
+        wasOffline = true
+        setStatus('offline')
+      }
     }, 30000)
 
     return () => {
@@ -82,18 +92,10 @@ export default function ConnectionStatus() {
       >
         {status === 'offline' ? <WifiOff className="h-5 w-5 shrink-0" /> : status === 'online' ? <CheckCircle2 className="h-5 w-5 shrink-0" /> : <Wifi className="h-5 w-5 shrink-0" />}
         <div className="min-w-0">
-          <p className="text-sm font-black">
-            {status === 'offline' ? 'You are offline' : status === 'online' ? 'You’re back online' : 'Checking connection'}
-          </p>
-          <p className="text-xs leading-5">
-            {status === 'offline'
-              ? 'Changes are saved locally and will sync when the connection returns.'
-              : status === 'online'
-                ? 'Jirani Alert and the backend are connected again.'
-                : checking
-                  ? 'Waiting for Jirani Alert to reconnect.'
-                  : 'Reconnecting to Jirani Alert.'}
-          </p>
+          {status === 'offline' ? <p className="text-sm font-black">You’re offline. Check your connection and try again.</p> : <>
+            <p className="text-sm font-black">{status === 'online' ? 'You’re back online' : 'Checking connection'}</p>
+            <p className="text-xs leading-5">{status === 'online' ? 'Jirani Alert and the backend are connected again.' : checking ? 'Waiting for Jirani Alert to reconnect.' : 'Reconnecting to Jirani Alert.'}</p>
+          </>}
         </div>
       </div>
     </div>

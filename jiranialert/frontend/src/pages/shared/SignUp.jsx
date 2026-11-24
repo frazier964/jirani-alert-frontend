@@ -61,7 +61,7 @@ export default function SignUp() {
     
     if (!formData.confirmPassword) newErrors.confirmPassword = 'Confirm password'
     else if (formData.password !== formData.confirmPassword) newErrors.confirmPassword = 'Passwords do not match'
-    if (formData.role === 'admin' && !formData.estateId.trim()) newErrors.estateId = 'Estate ID is required for local admins'
+    if (!formData.estateId.trim()) newErrors.estateId = 'Estate ID is required so your account is linked to the right community'
     if (formData.role === 'responder' && !formData.responderCategory.trim()) newErrors.responderCategory = 'Responder category is required'
 
     setErrors(newErrors)
@@ -336,6 +336,15 @@ export default function SignUp() {
                       ))}
                     </select>
                     <p className="mt-2 text-xs text-black/70">You will receive incidents matched to this emergency specialization.</p>
+                  </motion.div>
+                )}
+
+                {formData.role !== 'admin' && (
+                  <motion.div variants={itemVariants}>
+                    <label className="mb-2 block text-sm font-semibold text-black/80">Estate ID</label>
+                    <input type="text" name="estateId" value={formData.estateId} onChange={handleChange} placeholder="Enter your community Estate ID" className={`w-full rounded-full bg-white px-6 py-4 font-medium text-gray-800 placeholder-gray-400 focus:outline-none ${errors.estateId ? 'ring-2 ring-red-400' : 'focus:ring-2 focus:ring-blue-300'}`} />
+                    {errors.estateId && <p className="mt-1 flex items-center gap-1 text-sm text-red-200"><AlertCircle className="h-4 w-4" /> {errors.estateId}</p>}
+                    <p className="mt-2 text-xs text-black/70">Use the Estate ID provided by your community administrator.</p>
                   </motion.div>
                 )}
 

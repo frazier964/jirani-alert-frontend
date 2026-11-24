@@ -1069,6 +1069,7 @@ exports.getLocalAdminDashboard = onRequest({ region: 'us-central1' }, async (req
       verificationRequests,
       residents,
       responders,
+      users: profiles,
       pendingResponders,
       incidents,
       alerts,
@@ -1409,6 +1410,7 @@ exports.manageLocalUser = onRequest({ region: 'us-central1' }, async (req, res) 
       updates.suspensionReason = action === 'suspend'
         ? optionalString(req.body?.reason).slice(0, 500) || 'Suspended by administrator'
         : null
+      await admin.auth().updateUser(userId, { disabled: action === 'suspend' })
     } else if (action === 'role') {
       const nextRole = normalizeRole(req.body?.role)
       if (!nextRole) {
@@ -1417,14 +1419,19 @@ exports.manageLocalUser = onRequest({ region: 'us-central1' }, async (req, res) 
         throw error
       }
       if (normalizeRole(target.role) === 'admin' && nextRole !== 'admin') {
-        const activeAdmins = await db.collection('profiles').where('role', '==', 'admin').get()
-        if (activeAdmins.docs.filter((item) => item.id !== userId && item.data()?.accountStatus !== 'suspended').length === 0) {
+        const activeAdmins = await db.collection('profiles').where('estateId', '==', adminUser.estateId).get()
+        if (activeAdmins.docs.filter((item) => item.id !== userId && normalizeRole(item.data()?.role || item.data()?.accountType) === 'admin' && !['suspended', 'deactivated'].includes(String(item.data()?.accountStatus || '').toLowerCase())).length === 0) {
           const error = new Error('The last active administrator cannot be removed')
           error.status = 400
           throw error
         }
       }
       updates.role = nextRole
+      updates.accountType = nextRole
+      if (nextRole === 'responder' && normalizeRole(target.role) !== 'responder') {
+        updates.verificationStatus = 'pending'
+        updates.accountStatus = 'pending_verification'
+      }
       await admin.auth().setCustomUserClaims(userId, { role: nextRole, estateId: adminUser.estateId })
     } else {
       const error = new Error('Action must be suspend, reactivate, or role')
@@ -1694,6 +1701,11 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
         ? requestedRole
         : 'resident'
     const estateId = typeof body.estateId === 'string' ? body.estateId.trim().slice(0, 120) : ''
+    if (!estateId) {
+      const error = new Error('An Estate ID is required to link this account to its community')
+      error.status = 400
+      throw error
+    }
     const estateName = typeof body.estateName === 'string' ? body.estateName.trim().slice(0, 160) : ''
     const houseNumber = typeof body.houseNumber === 'string' ? body.houseNumber.trim().slice(0, 80) : ''
     const responderCategory = typeof body.responderCategory === 'string' ? body.responderCategory.trim().slice(0, 40) : ''
