@@ -136,10 +136,16 @@ async function saveRoleIndexForUser({ user, role, displayName = '', firstName = 
   )
 }
 
-async function saveProfileForUser({ user, role, displayName = '', firstName = '', lastName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', responderCategory = '', accountStatus = 'pending_verification' }) {
+async function saveProfileForUser({ user, role, displayName = '', firstName = '', lastName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', responderCategory = '', accountStatus = 'pending_verification', verificationStatus = '' }) {
   const normalizedRole = normalizeAccountRole(role) || 'resident'
   const normalizedEmail = getEmailRoleId(user?.email)
   if (!firestore || !user?.uid) return null
+  const profileRef = doc(firestore, 'profiles', user.uid)
+  let resolvedVerificationStatus = verificationStatus
+  if (normalizedRole === 'responder' && !resolvedVerificationStatus) {
+    const existingProfile = await getDoc(profileRef)
+    if (!existingProfile.exists()) resolvedVerificationStatus = 'pending'
+  }
 
   const resolvedFirstName = String(firstName || displayName || '').trim()
   const resolvedLastName = String(lastName || '').trim()
@@ -158,6 +164,7 @@ async function saveProfileForUser({ user, role, displayName = '', firstName = ''
     ...(estateName ? { estateName: String(estateName).trim(), jurisdictionName: String(estateName).trim() } : {}),
     ...(houseNumber ? { houseNumber: String(houseNumber).trim() } : {}),
     ...(responderCategory ? { responderCategory: String(responderCategory).trim(), responderCategories: [String(responderCategory).trim()] } : {}),
+    ...(resolvedVerificationStatus ? { verificationStatus: resolvedVerificationStatus } : {}),
     accountStatus,
     emailVerified: Boolean(user.emailVerified),
     authProvider: 'password',
@@ -166,7 +173,7 @@ async function saveProfileForUser({ user, role, displayName = '', firstName = ''
   }
 
   await setDoc(
-    doc(firestore, 'profiles', user.uid),
+    profileRef,
     {
       ...profile,
       createdAt: serverTimestamp(),
@@ -266,26 +273,16 @@ async function waitForAuthReady() {
 }
 
 export function getActiveUser() {
+  if (isEmulatorAuthActive()) return auth?.currentUser?.isAnonymous ? null : auth?.currentUser || null
   if (prodAuth?.currentUser?.emailVerified) return prodAuth.currentUser
-  if (isEmulatorAuthActive()) {
-    if (auth?.currentUser) return auth.currentUser
-  }
-  if (isEmulatorAuthActive() && auth?.currentUser?.emailVerified) return auth.currentUser
-  if (isEmulatorAuthActive() && auth?.currentUser) return auth.currentUser
-  // In explicit emulator mode, a production verification link can leave an
-  // old emulator session beside the verified production session. Prefer the
-  // verified identity so route guards and profile sync use the right account.
   if (auth?.currentUser?.emailVerified) return auth.currentUser
-  if (prodAuth?.currentUser?.emailVerified) return prodAuth.currentUser
   return auth?.currentUser || prodAuth?.currentUser || null
 }
 
 export function getActiveAuth() {
-  if (prodAuth?.currentUser?.emailVerified) return prodAuth
-  if (auth?.currentUser?.emailVerified) return auth
   if (isEmulatorAuthActive()) return auth
-  if (auth?.currentUser?.emailVerified) return auth
   if (prodAuth?.currentUser?.emailVerified) return prodAuth
+  if (auth?.currentUser?.emailVerified) return auth
   if (auth?.currentUser) return auth
   if (prodAuth?.currentUser) return prodAuth
   return auth || prodAuth
@@ -546,6 +543,7 @@ export async function registerUser({ email, password, role = 'resident', firstNa
       estateName,
       houseNumber,
       accountStatus: user.emailVerified ? 'active' : 'pending_verification',
+      verificationStatus: role === 'responder' ? 'pending' : '',
     })
     if (!savedProfile && fallbackProfile) {
       savedProfile = fallbackProfile
@@ -606,20 +604,13 @@ export async function loginUser({ email, password }) {
   let authError = null
   let authSource = 'production'
 
-  // Production verification is the durable account state. Prefer it before
-  // emulator Auth, especially after an email verification link is opened.
-  if (prodAuth) {
+  // Local Functions and Auth emulators must use the same project's token.
+  const authProviders = isEmulatorAuthActive() ? [auth] : [prodAuth, auth]
+  for (const authProvider of authProviders.filter(Boolean)) {
     try {
-      cred = await signInWithEmailAndPassword(prodAuth, normalizedEmail, normalizedPassword)
-    } catch (prodError) {
-      authError = prodError
-    }
-  }
-
-  if (!cred && auth) {
-    try {
-      cred = await signInWithEmailAndPassword(auth, normalizedEmail, normalizedPassword)
-      authSource = 'emulator'
+      cred = await signInWithEmailAndPassword(authProvider, normalizedEmail, normalizedPassword)
+      authSource = authProvider === prodAuth ? 'production' : 'emulator'
+      break
     } catch (e) {
       authError = e
     }
@@ -657,7 +648,7 @@ export async function loginUser({ email, password }) {
     } catch (emulatorError) {
       // Keep the production verification requirement below if emulator fallback is unavailable.
     }
-  } else if (!user.emailVerified && authSource === 'emulator' && prodAuth) {
+  } else if (!user.emailVerified && authSource === 'emulator' && prodAuth && !isEmulatorAuthActive()) {
     try {
       const prodCred = await signInWithEmailAndPassword(prodAuth, normalizedEmail, normalizedPassword)
       const prodUser = prodCred.user

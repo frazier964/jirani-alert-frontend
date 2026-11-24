@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { loginUser, resendVerificationEmail, normalizeAccountRole } from '../../lib/auth'
+import { isEmulatorAuthActive } from '../../lib/firebase'
 
 const trustItems = [
   { title: 'Real-Time Notifications', icon: Bell },
@@ -169,6 +170,9 @@ export default function Login() {
       message.includes('auth/user-not-found') ||
       message.includes('auth/invalid-login-credentials')
     ) {
+      if (isEmulatorAuthActive() && message.includes('auth/user-not-found')) {
+        return 'This account does not exist in local Firebase Auth. Create a local admin account with the emulator setup command, then sign in again.'
+      }
       return 'Wrong email or password. Please check your details and try again.'
     }
     if (message.includes('auth/email-not-verified')) {

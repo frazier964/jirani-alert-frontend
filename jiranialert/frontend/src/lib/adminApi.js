@@ -6,7 +6,9 @@ const BACKEND_URL = getFunctionsBaseUrl()
 async function request(endpoint, method = 'GET', body = null) {
   if (!BACKEND_URL) throw new Error('Backend is not configured')
   const activeAuth = getActiveAuth()
-  if (!activeAuth?.currentUser) throw new Error('You must be signed in to use the admin portal')
+  if (!activeAuth?.currentUser || activeAuth.currentUser.isAnonymous) {
+    throw new Error('Sign in with an administrator account to use the admin portal')
+  }
 
   const send = async (forceRefresh = false) => {
     const token = await activeAuth.currentUser.getIdToken(forceRefresh)
@@ -31,7 +33,8 @@ export const moderateAlert = (alertId, action) => request('moderateLocalAlert', 
 export const moderateAlertWithReason = (alertId, action, reason = '') =>
   request('moderateLocalAlert', 'POST', { alertId, action, reason })
 export const manageUser = (userId, action, payload = {}) => request('manageLocalUser', 'POST', { userId, action, ...payload })
-export const reviewResponder = (responderId, action, reason = '') => request('reviewLocalResponder', 'POST', { responderId, action, reason })
+export const reviewResponder = (responderId, action, reason = '', profile = {}) =>
+  request('reviewLocalResponder', 'POST', { responderId, action, reason, profile })
 export const manageIncident = (incidentId, action, payload = {}) => request('manageLocalIncident', 'POST', { incidentId, action, ...payload })
 export const createBroadcast = (title, message, severity = 'Info') =>
   request('createLocalBroadcast', 'POST', { title, message, severity })

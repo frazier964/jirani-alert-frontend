@@ -34,6 +34,17 @@ On this Windows machine, you can also use the helper script that adds the instal
 .\start-emulators.ps1
 ```
 
+### Local admin account
+
+The local Auth emulator does not automatically contain production users. After starting the Auth and Firestore emulators, create a local-only admin account with:
+
+```powershell
+cd functions
+npm run bootstrap:local-admin
+```
+
+The command prompts for an email, hidden password, and estate ID, then creates the Auth user and admin profile only in the emulators at `127.0.0.1:9099` and `127.0.0.1:9001`. It does not import production accounts or create responder records. To display actual responders locally, import their real Firestore data into the Firestore emulator.
+
 6. Deploy:
 
 ```bash
@@ -61,6 +72,10 @@ npx firebase deploy --only functions,firestore:indexes
 - `listEmergencyReports`: returns reports for a user, or all reports for responders/admins.
 - `listNotifications`: returns notifications for a user.
 - `markNotificationRead`: marks a notification as read.
+- `submitSupportRequest`: validates and rate-limits guest support submissions, stores the request, and attempts requester/admin email notifications.
+- `getLocalAdminDashboard`: includes support requests for authenticated, estate-assigned administrators.
+
+Guest requests are stored in the private `supportRequests` collection. Client Firestore access to requests and rate-limit records is denied; administrators read requests through the authenticated dashboard function. The requester receipt and admin notification use the existing SMTP settings. Admin recipients come from `SUPER_ADMIN_EMAILS` and registered profiles with `role: "admin"` and an email address. A receipt confirms submission but does not verify ownership of the supplied email address.
 
 ## Frontend proxy
 

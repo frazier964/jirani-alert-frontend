@@ -15,6 +15,15 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.estateId == resourceData.estateId;
     }
 
+    function activeResponder() {
+      let profile = get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data;
+      return signedIn()
+        && request.auth.token.get('role', '') == 'responder'
+        && profile.accountStatus.lower() == 'active'
+        && (!('verificationStatus' in profile)
+          || profile.verificationStatus.lower() in ['verified', 'approved']);
+    }
+
     match /users/{userId} {
       allow create: if ownsUserDocument(userId);
       allow read, update: if ownsUserDocument(userId);
@@ -23,13 +32,23 @@ service cloud.firestore {
 
     match /profiles/{userId} {
       allow create: if ownsUserDocument(userId)
-        && request.resource.data.role in ['resident', 'responder'];
+        && request.resource.data.role in ['resident', 'responder']
+        && !request.resource.data.keys().hasAny([
+          'reviewedBy', 'reviewedAt', 'rejectionReason',
+          'additionalDocumentsRequest', 'suspensionReason'
+        ])
+        && (request.resource.data.role != 'responder'
+          || request.resource.data.verificationStatus == 'pending');
       allow read: if ownsUserDocument(userId)
         || (signedIn() && request.auth.token.role == 'admin'
           && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.estateId == resource.data.estateId);
       allow update: if ownsUserDocument(userId)
         && request.resource.data.role == resource.data.role
-        && request.resource.data.accountStatus == resource.data.accountStatus;
+        && request.resource.data.accountStatus == resource.data.accountStatus
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'verificationStatus', 'reviewedBy', 'reviewedAt', 'rejectionReason',
+          'additionalDocumentsRequest', 'suspensionReason'
+        ]);
       allow delete: if false;
     }
 
@@ -50,16 +69,25 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /supportRequests/{requestId} {
+      allow read, write: if false;
+    }
+
+    match /supportRequestRateLimits/{limitId} {
+      allow read, write: if false;
+    }
+
     match /reports/{reportId} {
       allow create: if signedIn()
-        && request.resource.data.reporterId == request.auth.uid;
+        && request.resource.data.reporterId == request.auth.uid
+        && (request.auth.token.get('role', '') != 'responder' || activeResponder());
       allow read: if signedIn()
         && (resource.data.reporterId == request.auth.uid
           || resource.data.assignedResponderId == request.auth.uid
-          || request.auth.token.role == 'responder'
+          || activeResponder()
           || adminOwnsEstate(resource.data));
       allow update: if signedIn()
-        && (request.auth.token.role == 'responder' || adminOwnsEstate(resource.data));
+        && (activeResponder() || adminOwnsEstate(resource.data));
       allow delete: if false;
     }
 
@@ -67,13 +95,13 @@ service cloud.firestore {
       allow read: if (signedIn() && (request.auth.token.role != 'admin' || adminOwnsEstate(resource.data)))
         || resource.data.isPublic == true;
       allow create: if signedIn()
-        && request.auth.token.role in ['admin', 'responder']
-        && (request.auth.token.role != 'admin' || adminOwnsEstate(request.resource.data));
+        && ((request.auth.token.role == 'admin' && adminOwnsEstate(request.resource.data))
+          || activeResponder());
       // Moderation fields are written only by trusted Functions. Responders
       // may update operational alert fields through their existing flow, but
       // cannot change public visibility or moderation history from the client.
       allow update: if signedIn()
-        && request.auth.token.role == 'responder'
+        && activeResponder()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status', 'updatedAt', 'assignmentStatus', 'assignedResponderId',
           'assignedResponderEmail', 'timeline'
@@ -85,7 +113,7 @@ service cloud.firestore {
       allow read, update: if signedIn()
         && resource.data.recipientId == request.auth.uid;
       allow create: if signedIn()
-        && request.auth.token.role in ['admin', 'responder'];
+        && (request.auth.token.role == 'admin' || activeResponder());
       allow delete: if false;
     }
 

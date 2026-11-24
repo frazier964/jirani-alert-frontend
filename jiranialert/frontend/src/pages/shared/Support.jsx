@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import Header from '../../components/Header'
 import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import { submitSupportRequest } from '../../lib/supportApi'
 import {
   User,
   BellRing,
@@ -15,9 +16,7 @@ import {
   AlertTriangle,
   FileText,
   CheckCircle2,
-  Clock3,
   Headphones,
-  Upload,
   ChevronDown,
   ChevronUp,
   ArrowRight,
@@ -128,10 +127,10 @@ export default function Support() {
   const [searchQuery, setSearchQuery] = useState('');
   const [openFaq, setOpenFaq] = useState(0);
   const [statusSubmitting, setStatusSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [submissionResult, setSubmissionResult] = useState(null);
+  const [submitError, setSubmitError] = useState('');
   const [priority, setPriority] = useState('normal');
   const [issueCategory, setIssueCategory] = useState('Account');
-  const [attachmentName, setAttachmentName] = useState('No file selected');
   const [formData, setFormData] = useState({
     fullName: '',
     email: '',
@@ -157,6 +156,8 @@ export default function Support() {
     const { name, value } = event.target;
     setFormData((current) => ({ ...current, [name]: value }));
     setFormErrors((current) => ({ ...current, [name]: '' }));
+    setSubmissionResult(null);
+    setSubmitError('');
   };
 
   const validateForm = () => {
@@ -177,16 +178,23 @@ export default function Support() {
     }
 
     setStatusSubmitting(true);
-    setSubmitted(false);
-
-    window.setTimeout(() => {
-      setStatusSubmitting(false);
-      setSubmitted(true);
+    setSubmitError('');
+    setSubmissionResult(null);
+    try {
+      const result = await submitSupportRequest({
+        ...formData,
+        category: issueCategory,
+        priority,
+      });
+      setSubmissionResult(result);
       setFormData({ fullName: '', email: '', issue: '' });
-      setAttachmentName('No file selected');
       setPriority('normal');
       setIssueCategory('Account');
-    }, 1100);
+    } catch (error) {
+      setSubmitError(error.message || 'Your request could not be submitted. Please try again.');
+    } finally {
+      setStatusSubmitting(false);
+    }
   };
 
   return (
@@ -416,11 +424,15 @@ export default function Support() {
             />
             <Reveal>
               <form onSubmit={handleSubmit} className="mt-10 rounded-[2rem] border border-white/70 bg-white/80 p-6 shadow-2xl shadow-slate-300/40 backdrop-blur md:p-8">
-                {submitted && (
-                  <div className="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
-                    Your support ticket has been received.
+                {submissionResult ? (
+                  <div role="status" aria-live="polite" className="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-sm text-emerald-900">
+                    <p className="font-bold">Your request was saved. Ticket: SUP-{submissionResult.ticketId.slice(0, 8).toUpperCase()}</p>
+                    <p className="mt-1">{submissionResult.emailDelivery?.confirmationSent ? 'A confirmation email was sent to your address.' : 'We could not send a confirmation email, but your request is saved for the support team.'}</p>
+                    <p className="mt-1">{submissionResult.emailDelivery?.adminNotificationSent ? 'The support team was also notified by email.' : 'The request is available in the admin support inbox; its email notification could not be sent.'}</p>
+                    {!submissionResult.deliveryStatusSaved ? <p className="mt-1 font-semibold">Email delivery status could not be saved. Please keep your ticket number for reference.</p> : null}
                   </div>
-                )}
+                ) : null}
+                {submitError ? <div role="alert" className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{submitError}</div> : null}
 
                 <div className="grid gap-5 md:grid-cols-2">
                   <label className="block">
@@ -429,6 +441,8 @@ export default function Support() {
                       name="fullName"
                       value={formData.fullName}
                       onChange={handleChange}
+                      required
+                      maxLength={120}
                       className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-100"
                       placeholder="Enter your full name"
                     />
@@ -442,6 +456,8 @@ export default function Support() {
                       type="email"
                       value={formData.email}
                       onChange={handleChange}
+                      required
+                      maxLength={254}
                       className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-100"
                       placeholder="you@example.com"
                     />
@@ -490,30 +506,16 @@ export default function Support() {
                     value={formData.issue}
                     onChange={handleChange}
                     rows={6}
+                    required
+                    maxLength={5000}
                     className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-100"
                     placeholder="Please explain your issue in detail..."
                   />
                   {formErrors.issue && <p className="mt-2 text-sm text-red-600">{formErrors.issue}</p>}
                 </label>
 
-                <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_auto] lg:items-end">
-                  <label className="block">
-                    <span className="mb-2 block text-sm font-semibold text-slate-700">Attach Screenshot</span>
-                    <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed border-slate-300 bg-slate-50 px-6 py-8 text-center transition hover:border-red-400 hover:bg-red-50/70">
-                      <Upload className="h-7 w-7 text-slate-500" />
-                      <div>
-                        <p className="text-sm font-semibold text-slate-700">Drag and drop or click to upload</p>
-                        <p className="text-xs text-slate-500">PNG, JPG, or PDF up to 10MB</p>
-                      </div>
-                      <input
-                        type="file"
-                        className="hidden"
-                        onChange={(event) => setAttachmentName(event.target.files?.[0]?.name || 'No file selected')}
-                      />
-                    </label>
-                    <p className="mt-2 text-xs text-slate-500">Selected file: {attachmentName}</p>
-                  </label>
-
+                <div className="mt-5 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+                  <p className="text-xs leading-5 text-slate-500">Attachments are not supported yet. Include relevant details in your message.</p>
                   <motion.button
                     type="submit"
                     disabled={statusSubmitting}

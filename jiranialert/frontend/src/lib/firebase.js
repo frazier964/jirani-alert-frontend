@@ -2,7 +2,6 @@ import { initializeApp, getApps } from 'firebase/app'
 import {
   getAuth,
   signInAnonymously,
-  signOut as fbSignOut,
   connectAuthEmulator,
   setPersistence,
   browserLocalPersistence,
@@ -112,9 +111,6 @@ async function connectEmulatorsIfAvailable() {
   }
 
   try {
-    if (auth && shouldUseAuthEmulator && auth.currentUser) {
-      await fbSignOut(auth)
-    }
     if (auth && shouldUseAuthEmulator) {
       connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true })
     }

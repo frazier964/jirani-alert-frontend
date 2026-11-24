@@ -1,4 +1,4 @@
-import { StrictMode, lazy, Suspense, useEffect } from 'react'
+import { StrictMode, lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom'
 import './index.css'
@@ -8,6 +8,7 @@ import LogoutToast from './components/LogoutToast'
 import ConnectionStatus from './components/ConnectionStatus'
 import Layout from './components/Layout'
 import { initAuthListener } from './lib/auth'
+import { waitForFirebaseReady } from './lib/firebase'
 
 const Home = lazy(() => import('./pages/shared/Home'))
 const About = lazy(() => import('./pages/shared/About'))
@@ -59,9 +60,23 @@ function PageLoader() {
 }
 
 function AppRoutes() {
+  const [firebaseReady, setFirebaseReady] = useState(false)
+
   useEffect(() => {
-    initAuthListener()
+    let active = true
+    waitForFirebaseReady().then(() => {
+      if (active) setFirebaseReady(true)
+    })
+    return () => {
+      active = false
+    }
   }, [])
+
+  useEffect(() => {
+    if (firebaseReady) initAuthListener()
+  }, [firebaseReady])
+
+  if (!firebaseReady) return <PageLoader />
 
   return (
     <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>

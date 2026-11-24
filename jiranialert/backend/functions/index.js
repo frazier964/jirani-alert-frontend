@@ -302,11 +302,151 @@ function getConfiguredAdminEmails() {
 
 async function getEmergencyAdminEmails() {
   const configured = getConfiguredAdminEmails()
-  const admins = await db.collection('profiles').where('role', '==', 'admin').get()
-  const profileEmails = admins.docs
+  const [roleAdmins, accountTypeAdmins] = await Promise.all([
+    db.collection('profiles').where('role', '==', 'admin').get(),
+    db.collection('profiles').where('accountType', '==', 'admin').get(),
+  ])
+  const admins = new Map(roleAdmins.docs.concat(accountTypeAdmins.docs).map((profile) => [profile.id, profile]))
+  const profileEmails = [...admins.values()]
     .map((snap) => String(snap.data()?.email || '').trim().toLowerCase())
     .filter((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
   return [...new Set([...configured, ...profileEmails])]
+}
+
+function supportRequestRateLimitRef(kind, value) {
+  const digest = crypto.createHash('sha256').update(value).digest('hex')
+  return db.collection('supportRequestRateLimits').doc(`${kind}_${digest}`)
+}
+
+function nextSupportRateLimit(snapshot, now, limit) {
+  const previousWindow = Number(snapshot.get('windowStartedAtMs')) || now
+  const expired = now - previousWindow >= 60 * 60 * 1000
+  const count = expired ? 0 : Number(snapshot.get('count')) || 0
+  if (count >= limit) return null
+  return {
+    count: count + 1,
+    windowStartedAtMs: expired ? now : previousWindow,
+  }
+}
+
+async function createSupportRequestWithRateLimit(request, clientIp) {
+  const requestRef = db.collection('supportRequests').doc()
+  const emailLimitRef = supportRequestRateLimitRef('email', request.email)
+  const ipLimitRef = supportRequestRateLimitRef('ip', clientIp || 'unknown')
+  const now = Date.now()
+
+  await db.runTransaction(async (transaction) => {
+    const emailLimitSnapshot = await transaction.get(emailLimitRef)
+    const ipLimitSnapshot = await transaction.get(ipLimitRef)
+    const emailLimit = nextSupportRateLimit(emailLimitSnapshot, now, 3)
+    const ipLimit = nextSupportRateLimit(ipLimitSnapshot, now, 20)
+    if (!emailLimit || !ipLimit) {
+      const error = new Error('Too many support requests. Please try again later.')
+      error.status = 429
+      throw error
+    }
+
+    transaction.set(emailLimitRef, { ...emailLimit, updatedAt: serverTimestampValue() })
+    transaction.set(ipLimitRef, { ...ipLimit, updatedAt: serverTimestampValue() })
+    transaction.create(requestRef, {
+      ...request,
+      status: 'open',
+      emailDelivery: {
+        requesterConfirmation: 'pending',
+        adminNotification: 'pending',
+      },
+      createdAt: serverTimestampValue(),
+      updatedAt: serverTimestampValue(),
+    })
+  })
+
+  return requestRef
+}
+
+async function sendSupportRequestEmail(transporter, label, mail) {
+  try {
+    await transporter.sendMail(mail)
+    return { status: 'sent' }
+  } catch (error) {
+    console.error(`Support ${label} email failed:`, error?.message || error)
+    return { status: 'failed' }
+  }
+}
+
+async function deliverSupportRequestEmails({ ticketId, fullName, email, category, priority, issue }) {
+  const transporter = getMailTransporter()
+  if (!transporter) {
+    return {
+      requesterConfirmation: { status: 'not_configured' },
+      adminNotification: { status: 'not_configured' },
+    }
+  }
+
+  let adminEmails = []
+  let recipientLookupFailed = false
+  try {
+    adminEmails = await getEmergencyAdminEmails()
+  } catch (error) {
+    recipientLookupFailed = true
+    console.error('Unable to resolve support email recipients:', error?.message || error)
+  }
+
+  const ticketCode = `SUP-${ticketId.slice(0, 8).toUpperCase()}`
+  const safe = {
+    ticketCode: escapeHtml(ticketCode),
+    fullName: escapeHtml(fullName),
+    email: escapeHtml(email),
+    category: escapeHtml(category),
+    priority: escapeHtml(priority),
+    issue: escapeHtml(issue),
+  }
+  const mailFrom = getMailFromAddress()
+  const requesterMail = sendSupportRequestEmail(transporter, 'requester confirmation', {
+    from: mailFrom,
+    replyTo: mailFrom,
+    to: email,
+    subject: `Support request received (${ticketCode})`,
+    text: [
+      `Hello ${fullName},`,
+      '',
+      `This confirms that Jirani Alert Support received your request ${ticketCode}.`,
+      `Category: ${category}`,
+      `Priority: ${priority}`,
+      '',
+      'Our support team will review your request and contact you at this email address.',
+      '',
+      'Jirani Alert Support',
+    ].join('\n'),
+    html: `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1 style="color:#047857">Support request received</h1><p>Hello ${safe.fullName},</p><p>This confirms that Jirani Alert Support received your request <strong>${safe.ticketCode}</strong>.</p><p><strong>Category:</strong> ${safe.category}<br><strong>Priority:</strong> ${safe.priority}</p><p>Our support team will review your request and contact you at this email address.</p></div>`,
+  })
+
+  if (!adminEmails.length) {
+    return {
+      requesterConfirmation: await requesterMail,
+      adminNotification: { status: recipientLookupFailed ? 'failed' : 'no_admin_recipients' },
+    }
+  }
+
+  const adminMail = sendSupportRequestEmail(transporter, 'admin notification', {
+    from: mailFrom,
+    replyTo: email,
+    to: adminEmails,
+    subject: `New support request ${ticketCode}: ${category}`,
+    text: [
+      `A guest submitted support request ${ticketCode}.`,
+      `Name: ${fullName}`,
+      `Email: ${email}`,
+      `Category: ${category}`,
+      `Priority: ${priority}`,
+      '',
+      'Request details:',
+      issue,
+    ].join('\n'),
+    html: `<div style="font-family:Arial,sans-serif;color:#0f172a"><h1 style="color:#b91c1c">New support request</h1><p><strong>${safe.ticketCode}</strong></p><p><strong>Name:</strong> ${safe.fullName}<br><strong>Email:</strong> ${safe.email}<br><strong>Category:</strong> ${safe.category}<br><strong>Priority:</strong> ${safe.priority}</p><h2>Request details</h2><p style="white-space:pre-wrap">${safe.issue}</p><p><a href="mailto:${safe.email}">Reply to the guest</a></p></div>`,
+  })
+
+  const [requesterConfirmation, adminNotification] = await Promise.all([requesterMail, adminMail])
+  return { requesterConfirmation, adminNotification }
 }
 
 async function sendEmergencyReportEmails({ reportId, type, title, description, location, severity, reporterName, reporterPhone, reporterEmail, appUrl }) {
@@ -558,6 +698,16 @@ async function requireResponderUser(req) {
     error.status = 403
     throw error
   }
+  if (role === 'responder') {
+    const accountStatus = String(profile.accountStatus || '').trim().toLowerCase()
+    const verificationStatus = String(profile.verificationStatus || '').trim().toLowerCase()
+    if (['suspended', 'deactivated', 'rejected', 'pending', 'pending_admin_approval', 'pending_verification'].includes(accountStatus)
+      || (verificationStatus && !['verified', 'approved'].includes(verificationStatus))) {
+      const error = new Error('An active, verified responder account is required')
+      error.status = 403
+      throw error
+    }
+  }
   return { ...user, role }
 }
 
@@ -643,7 +793,9 @@ async function getEligibleResponderProfiles(type, estateId = '') {
     const role = normalizeRole(profile.role) || normalizeRole(profile.accountType)
     if (role !== 'responder') return false
     const status = String(profile.accountStatus || '').trim().toLowerCase()
-    if (['deactivated', 'suspended', 'pending_verification', 'rejected'].includes(status)) return false
+    if (['deactivated', 'suspended', 'pending', 'pending_admin_approval', 'pending_verification', 'rejected'].includes(status)) return false
+    const verificationStatus = String(profile.verificationStatus || '').trim().toLowerCase()
+    if (verificationStatus && !['verified', 'approved'].includes(verificationStatus)) return false
     if (profile.emailVerified === false && status === 'pending_verification') return false
     if (estateId && profile.estateId && String(profile.estateId) !== String(estateId)) return false
     const specialties = getResponderSpecialties(profile)
@@ -744,6 +896,100 @@ function optionalString(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+exports.submitSupportRequest = onRequest({ region: 'us-central1' }, async (req, res) => {
+  setCors(req, res)
+  if (handleOptions(req, res)) return
+
+  try {
+    requireMethod(req, 'POST')
+    const body = req.body && typeof req.body === 'object' ? req.body : {}
+    if (optionalString(body.website)) {
+      const error = new Error('Unable to submit support request')
+      error.status = 400
+      throw error
+    }
+
+    const fullName = requiredString(body.fullName, 'Full name')
+    const email = requiredString(body.email, 'Email address').toLowerCase()
+    const category = requiredString(body.category, 'Issue category')
+    const priority = requiredString(body.priority, 'Priority').toLowerCase()
+    const issue = requiredString(body.issue, 'Issue description')
+    const categories = ['Account', 'Emergency Reporting', 'Notifications', 'Technical Problem', 'Security Concern', 'Other']
+
+    if (fullName.length > 120 || issue.length > 5000 || category.length > 60 || email.length > 254) {
+      const error = new Error('One or more support request fields exceed the allowed length')
+      error.status = 400
+      throw error
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      const error = new Error('Enter a valid email address')
+      error.status = 400
+      throw error
+    }
+    if (!categories.includes(category)) {
+      const error = new Error('Choose a valid issue category')
+      error.status = 400
+      throw error
+    }
+    if (!['normal', 'important', 'urgent'].includes(priority)) {
+      const error = new Error('Choose a valid priority')
+      error.status = 400
+      throw error
+    }
+
+    const requestRef = await createSupportRequestWithRateLimit({
+      fullName,
+      email,
+      category,
+      priority,
+      issue,
+    }, String(req.ip || req.socket?.remoteAddress || 'unknown'))
+
+    let delivery = {
+      requesterConfirmation: { status: 'failed' },
+      adminNotification: { status: 'failed' },
+    }
+    try {
+      delivery = await deliverSupportRequestEmails({
+        ticketId: requestRef.id,
+        fullName,
+        email,
+        category,
+        priority,
+        issue,
+      })
+    } catch (error) {
+      console.error('Support request email delivery failed:', error?.message || error)
+    }
+
+    let deliveryStatusSaved = true
+    try {
+      await requestRef.update({
+        emailDelivery: delivery,
+        updatedAt: serverTimestampValue(),
+      })
+    } catch (error) {
+      deliveryStatusSaved = false
+      console.error('Unable to save support email delivery status:', error?.message || error)
+    }
+
+    res.status(201).json({
+      ticketId: requestRef.id,
+      emailDelivery: {
+        confirmationSent: delivery.requesterConfirmation.status === 'sent',
+        adminNotificationSent: delivery.adminNotification.status === 'sent',
+        statuses: {
+          requesterConfirmation: delivery.requesterConfirmation.status,
+          adminNotification: delivery.adminNotification.status,
+        },
+      },
+      deliveryStatusSaved,
+    })
+  } catch (error) {
+    sendError(res, error)
+  }
+})
+
 exports.getLocalAdminDashboard = onRequest({ region: 'us-central1' }, async (req, res) => {
   setCors(req, res)
   if (handleOptions(req, res)) return
@@ -751,12 +997,13 @@ exports.getLocalAdminDashboard = onRequest({ region: 'us-central1' }, async (req
   try {
     requireMethod(req, 'GET')
     const adminUser = await requireLocalAdminUser(req)
-    const [residentSnapshot, alertSnapshot, reportSnapshot, broadcastSnapshot, auditSnapshot] = await Promise.all([
+    const [residentSnapshot, alertSnapshot, reportSnapshot, broadcastSnapshot, auditSnapshot, supportSnapshot] = await Promise.all([
       db.collection('profiles').where('estateId', '==', adminUser.estateId).get(),
       db.collection('alerts').where('estateId', '==', adminUser.estateId).get(),
       db.collection('reports').where('estateId', '==', adminUser.estateId).get(),
       db.collection('broadcasts').where('estateId', '==', adminUser.estateId).get(),
       db.collection('adminAuditLogs').where('estateId', '==', adminUser.estateId).get(),
+      db.collection('supportRequests').orderBy('createdAt', 'desc').limit(200).get(),
     ])
     const profiles = residentSnapshot.docs.map(profileForAdmin)
     const verificationRequests = profiles.filter((profile) => normalizeRole(profile.role) === 'resident')
@@ -764,7 +1011,11 @@ exports.getLocalAdminDashboard = onRequest({ region: 'us-central1' }, async (req
       .filter((profile) => normalizeRole(profile.role) === 'resident' && profile.accountStatus !== 'pending_admin_approval')
       .filter((profile) => profile.accountStatus !== 'deactivated')
     const responders = profiles.filter((profile) => normalizeRole(profile.role) === 'responder')
-    const pendingResponders = responders.filter((profile) => ['pending', 'pending_admin_approval', 'pending_verification'].includes(String(profile.accountStatus || '').toLowerCase()))
+    const pendingResponders = responders.filter((profile) => {
+      const verificationStatus = String(profile.verificationStatus || '').toLowerCase()
+      const status = verificationStatus || String(profile.accountStatus || '').toLowerCase()
+      return ['pending', 'pending_admin_approval', 'pending_verification', 'additional_documents_requested'].includes(status)
+    })
     const pendingResidents = profiles
       .filter((profile) => normalizeRole(profile.role) === 'resident')
       .filter((profile) => ['pending', 'pending_admin_approval', 'pending_verification'].includes(String(profile.accountStatus || '').toLowerCase()))
@@ -788,6 +1039,13 @@ exports.getLocalAdminDashboard = onRequest({ region: 'us-central1' }, async (req
     const incidents = reportSnapshot.docs.map(profileForAdmin)
     const broadcasts = broadcastSnapshot.docs.map(profileForAdmin)
     const auditLogs = auditSnapshot.docs.map(profileForAdmin)
+    const supportRequests = supportSnapshot.docs.map((doc) => {
+      const request = profileForAdmin(doc)
+      return {
+        ...request,
+        createdAt: request.createdAt?.toDate ? request.createdAt.toDate().toISOString() : null,
+      }
+    })
 
     res.json({
       estateId: adminUser.estateId,
@@ -817,6 +1075,7 @@ exports.getLocalAdminDashboard = onRequest({ region: 'us-central1' }, async (req
       allAlerts,
       broadcasts,
       auditLogs,
+      supportRequests,
     })
   } catch (error) {
     sendError(res, error)
@@ -1206,23 +1465,108 @@ exports.reviewLocalResponder = onRequest({ region: 'us-central1' }, async (req, 
       error.status = 404
       throw error
     }
-    const statusByAction = { approve: 'active', reject: 'rejected', suspend: 'suspended', reactivate: 'active' }
+    const statusByAction = { activate: 'active', suspend: 'suspended', reactivate: 'active' }
+    const verificationStatuses = ['verified', 'approved']
+    const currentVerificationStatus = String(responder.verificationStatus || '').toLowerCase()
+    const isVerified = verificationStatuses.includes(currentVerificationStatus)
+      || (!currentVerificationStatus && String(responder.accountStatus || '').toLowerCase() === 'active')
+    if (action === 'activate' && !isVerified) {
+      const error = new Error('Approve responder verification before activating the account')
+      error.status = 409
+      throw error
+    }
+    if (action === 'reactivate' && currentVerificationStatus && !verificationStatuses.includes(currentVerificationStatus)) {
+      const error = new Error('Only a verified responder can be reactivated')
+      error.status = 409
+      throw error
+    }
+    const reason = optionalString(req.body?.reason).slice(0, 500)
     if (!statusByAction[action]) {
-      const error = new Error('Action must be approve, reject, suspend, or reactivate')
+      if (!['approve', 'reject', 'request_documents', 'update_profile'].includes(action)) {
+        const error = new Error('Action must be approve, reject, request_documents, activate, suspend, reactivate, or update_profile')
+        error.status = 400
+        throw error
+      }
+    }
+    if (['reject', 'request_documents'].includes(action) && reason.length < 5) {
+      const error = new Error('A reason of at least 5 characters is required')
       error.status = 400
       throw error
     }
     const now = serverTimestampValue()
-    const updates = {
-      accountStatus: statusByAction[action],
-      reviewedBy: adminUser.uid,
-      reviewedAt: now,
-      updatedAt: now,
-      ...(action === 'reject' ? { rejectionReason: optionalString(req.body?.reason).slice(0, 500) || 'Rejected by administrator' } : {}),
+    let updates = { reviewedBy: adminUser.uid, reviewedAt: now, updatedAt: now }
+    if (action === 'approve') {
+      updates.verificationStatus = 'verified'
+      updates.rejectionReason = null
+      updates.additionalDocumentsRequest = null
+    } else if (action === 'reject') {
+      updates.verificationStatus = 'rejected'
+      updates.rejectionReason = reason
+      updates.additionalDocumentsRequest = null
+    } else if (action === 'request_documents') {
+      updates.verificationStatus = 'additional_documents_requested'
+      updates.additionalDocumentsRequest = reason
+    } else if (action === 'update_profile') {
+      const allowedFields = {
+        firstName: 100,
+        lastName: 100,
+        fullName: 200,
+        displayName: 120,
+        phoneNumber: 40,
+        phone: 40,
+        organization: 160,
+        organizationName: 160,
+        station: 160,
+        county: 100,
+        operationalLocation: 240,
+        responderCategory: 100,
+        specialization: 100,
+        badgeNumber: 80,
+        licenseNumber: 100,
+        profileImageUrl: 2048,
+      }
+      const submitted = req.body?.profile
+      if (!submitted || typeof submitted !== 'object' || Array.isArray(submitted)) {
+        const error = new Error('Responder profile details are required')
+        error.status = 400
+        throw error
+      }
+      const submittedFields = Object.entries(submitted)
+      if (submittedFields.some(([key, value]) => !Object.prototype.hasOwnProperty.call(allowedFields, key) || typeof value !== 'string')) {
+        const error = new Error('Responder profile contains unsupported or invalid fields')
+        error.status = 400
+        throw error
+      }
+      updates = Object.fromEntries(submittedFields.map(([key, value]) => [key, value.trim().slice(0, allowedFields[key])]))
+      if (Object.prototype.hasOwnProperty.call(updates, 'responderCategory')) {
+        updates.responderCategories = updates.responderCategory ? [updates.responderCategory] : []
+      }
+      if (!Object.keys(updates).length) {
+        const error = new Error('No supported responder profile fields were supplied')
+        error.status = 400
+        throw error
+      }
+      updates.reviewedBy = adminUser.uid
+      updates.reviewedAt = now
+      updates.updatedAt = now
+    } else if (statusByAction[action]) {
+      updates.accountStatus = statusByAction[action]
+      if (action === 'suspend' && !currentVerificationStatus && String(responder.accountStatus || '').toLowerCase() === 'active') {
+        updates.verificationStatus = 'verified'
+      }
+      if (action === 'suspend') updates.suspensionReason = reason || 'Suspended by administrator'
+      if (action === 'activate' || action === 'reactivate') updates.suspensionReason = null
     }
     await responderRef.set(updates, { merge: true })
-    await writeLocalAdminAudit({ admin: adminUser, action: `responder_${action}`, targetId: responderId, metadata: { reason: updates.rejectionReason || null } })
-    res.json({ ok: true, status: updates.accountStatus })
+    await writeLocalAdminAudit({
+      admin: adminUser,
+      action: `responder_${action}`,
+      targetId: responderId,
+      metadata: action === 'update_profile'
+        ? { fields: Object.keys(updates).filter((key) => !['reviewedBy', 'reviewedAt', 'updatedAt'].includes(key)) }
+        : { reason: updates.rejectionReason || updates.additionalDocumentsRequest || updates.suspensionReason || reason || null },
+    })
+    res.json({ ok: true, status: updates.accountStatus || responder.accountStatus, verificationStatus: updates.verificationStatus || responder.verificationStatus })
   } catch (error) {
     sendError(res, error)
   }
@@ -1388,6 +1732,7 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
           ...(estateName ? { estateName, jurisdictionName: estateName } : {}),
           ...(houseNumber ? { houseNumber } : {}),
           ...(responderCategory ? { responderCategory, responderCategories: [responderCategory] } : {}),
+          ...(role === 'responder' ? { verificationStatus: 'pending' } : {}),
           accountStatus: emailVerified ? 'active' : 'pending_verification',
           emailVerified,
           authProvider: 'password',
@@ -1405,7 +1750,9 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
       transaction.set(notificationRef, {
         recipientId: user.uid,
         title: 'Account created',
-        message: 'Your Jirani Alert account is active and ready to use.',
+        message: role === 'responder'
+          ? 'Your responder profile is awaiting administrator verification.'
+          : 'Your Jirani Alert account is active and ready to use.',
         read: false,
         createdAt: now,
       })
