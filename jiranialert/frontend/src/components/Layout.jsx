@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { getIdTokenResult, onAuthStateChanged } from 'firebase/auth'
 import TopNav from './Layout/TopNav'
-import { getActiveUser, getCachedAccountPreferences, getCurrentUser, resolveAccountRole, normalizeAccountRole } from '../lib/auth'
+import { getActiveUser, getCachedAccountPreferences, getCurrentUser, logout, resolveAccountRole, normalizeAccountRole } from '../lib/auth'
 import { auth, prodAuth } from '../lib/firebase'
 
 const TEXT_SIZE_OPTIONS = new Set(['Small', 'Medium', 'Large'])
@@ -34,7 +34,7 @@ export default function Layout() {
   const isProtectedRoute = ['/resident', '/responder', '/admin'].some((prefix) =>
     location.pathname.startsWith(prefix),
   )
-  const [authChecked, setAuthChecked] = useState(!isProtectedRoute)
+  const [authCheckedPath, setAuthCheckedPath] = useState('')
   const authReadyRef = useRef({ auth: !auth, prod: !prodAuth })
 
   useEffect(() => {
@@ -65,20 +65,28 @@ export default function Layout() {
 
       const user = getActiveUser()
       const profile = getCurrentUser()
-      const cachedRole = resolveAccountRole(profile)
+      const profileMatchesUser =
+        user &&
+        (profile?.uid === user.uid || profile?.id === user.uid) &&
+        String(profile?.email || '').trim().toLowerCase() === String(user.email || '').trim().toLowerCase()
       const tokenResult = user ? await getIdTokenResult(user, true).catch(() => null) : null
       const role =
-        cachedRole ||
-        normalizeAccountRole(profile?.accountType) ||
         normalizeAccountRole(tokenResult?.claims?.role) ||
+        (profileMatchesUser ? resolveAccountRole(profile) : null) ||
+        (profileMatchesUser ? normalizeAccountRole(profile?.accountType) : null) ||
         normalizeAccountRole(user?.role)
-      setAuthChecked(true)
       if (!user) {
         navigate('/login', { replace: true })
         return
       }
       if (!user.emailVerified) {
         navigate('/login?verificationPending=true', { replace: true })
+        return
+      }
+
+      if (profileMatchesUser && ['suspended', 'deactivated', 'rejected'].includes(String(profile?.accountStatus || '').toLowerCase())) {
+        await logout()
+        navigate('/login?accountClosed=true', { replace: true })
         return
       }
 
@@ -99,7 +107,9 @@ export default function Layout() {
 
       if (role === 'resident' && !isResident) {
         navigate('/resident/dashboard', { replace: true })
+        return
       }
+      setAuthCheckedPath(location.pathname)
     }
 
     const unsubscribeAuth = auth
@@ -114,14 +124,19 @@ export default function Layout() {
           void checkUser()
         })
       : null
+    const handleProfileUpdate = () => { void checkUser() }
+    window.addEventListener('jiranialert_profile_updated', handleProfileUpdate)
 
     void checkUser()
 
     return () => {
       unsubscribeAuth?.()
       unsubscribeProd?.()
+      window.removeEventListener('jiranialert_profile_updated', handleProfileUpdate)
     }
-  }, [isProtectedRoute, isResident, isResponder, isAdmin, navigate])
+  }, [isProtectedRoute, isResident, isResponder, isAdmin, location.pathname, navigate])
+
+  const authChecked = !isProtectedRoute || authCheckedPath === location.pathname
 
   return (
     <>

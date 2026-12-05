@@ -1,13 +1,12 @@
-import React, { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Eye, EyeOff, AlertCircle } from 'lucide-react'
-import { registerUser, repairExistingSignupProfile, resendVerificationEmail } from '../../lib/auth'
+import { registerUser, resendVerificationEmail } from '../../lib/auth'
 
 const accountTypes = [
   { value: 'resident', label: 'Resident / Community Member' },
   { value: 'responder', label: 'Emergency Responder' },
-  { value: 'admin', label: 'Local Admin' },
 ]
 
 export default function SignUp() {
@@ -32,8 +31,6 @@ export default function SignUp() {
   const [createdProfile, setCreatedProfile] = useState(null)
   const [resendLoading, setResendLoading] = useState(false)
   const [resendResult, setResendResult] = useState('')
-  const navigate = useNavigate()
-
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target
     setFormData(prev => ({
@@ -58,6 +55,7 @@ export default function SignUp() {
     
     if (!formData.password) newErrors.password = 'Password is required'
     else if (formData.password.length < 8) newErrors.password = 'Min 8 characters'
+    if (!['resident', 'responder'].includes(formData.role)) newErrors.role = 'Select a valid account type'
     
     if (!formData.confirmPassword) newErrors.confirmPassword = 'Confirm password'
     else if (formData.password !== formData.confirmPassword) newErrors.confirmPassword = 'Passwords do not match'
@@ -85,7 +83,6 @@ export default function SignUp() {
         lastName: formData.lastName,
         displayName: formData.firstName,
         fullName: `${formData.firstName} ${formData.lastName}`.trim(),
-        responderCategory: formData.responderCategory,
         estateId: formData.estateId,
         estateName: formData.estateName,
         responderCategory: formData.role === 'responder' ? formData.responderCategory : '',
@@ -111,29 +108,9 @@ export default function SignUp() {
       })
     } catch (err) {
       const msg = String(err.message || err)
-      // if the email is already in use, redirect user to login with email prefilled
       if (msg.startsWith('auth/email-already-in-use')) {
-        try {
-          await repairExistingSignupProfile({
-            email: formData.email,
-            password: formData.password,
-            role: formData.role,
-            firstName: formData.firstName,
-            lastName: formData.lastName,
-            displayName: formData.firstName,
-            fullName: `${formData.firstName} ${formData.lastName}`.trim(),
-          })
-          const verificationInfo = await resendVerificationEmail(formData.email, formData.password)
-          setSuccessMessage(
-            `This email already has an account. ${verificationInfo.sent ? 'A fresh verification email was sent.' : 'We could not send the verification email automatically.'} Please verify it, then log in again to access your account type.`,
-          )
-          setEmailStatus({ sent: verificationInfo.sent, verificationEmail: verificationInfo })
-          navigate(`/login?prefillEmail=${encodeURIComponent(formData.email)}&verificationPending=true`)
-          return
-        } catch (fallbackError) {
-          setErrors({ submit: fallbackError?.message || msg })
-          return
-        }
+        setErrors({ submit: 'This email is already registered. Sign in instead; signing up again will not change its account type.' })
+        return
       }
       setErrors({ submit: msg })
     } finally {
@@ -339,38 +316,12 @@ export default function SignUp() {
                   </motion.div>
                 )}
 
-                {formData.role !== 'admin' && (
-                  <motion.div variants={itemVariants}>
+                <motion.div variants={itemVariants}>
                     <label className="mb-2 block text-sm font-semibold text-black/80">Estate ID</label>
                     <input type="text" name="estateId" value={formData.estateId} onChange={handleChange} placeholder="Enter your community Estate ID" className={`w-full rounded-full bg-white px-6 py-4 font-medium text-gray-800 placeholder-gray-400 focus:outline-none ${errors.estateId ? 'ring-2 ring-red-400' : 'focus:ring-2 focus:ring-blue-300'}`} />
                     {errors.estateId && <p className="mt-1 flex items-center gap-1 text-sm text-red-200"><AlertCircle className="h-4 w-4" /> {errors.estateId}</p>}
                     <p className="mt-2 text-xs text-black/70">Use the Estate ID provided by your community administrator.</p>
-                  </motion.div>
-                )}
-
-                {formData.role === 'admin' && (
-                  <motion.div variants={itemVariants} className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <input
-                        type="text"
-                        name="estateId"
-                        value={formData.estateId}
-                        onChange={handleChange}
-                        placeholder="Assigned Estate ID"
-                        className={`w-full rounded-full bg-white px-6 py-4 font-medium text-gray-800 placeholder-gray-400 focus:outline-none ${errors.estateId ? 'ring-2 ring-red-400' : 'focus:ring-2 focus:ring-blue-300'}`}
-                      />
-                      {errors.estateId && <p className="mt-1 flex items-center gap-1 text-sm text-red-200"><AlertCircle className="h-4 w-4" /> {errors.estateId}</p>}
-                    </div>
-                    <input
-                      type="text"
-                      name="estateName"
-                      value={formData.estateName}
-                      onChange={handleChange}
-                      placeholder="Estate name (e.g. Oak Valley Phase 2)"
-                      className="w-full rounded-full bg-white px-6 py-4 font-medium text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-300"
-                    />
-                  </motion.div>
-                )}
+                </motion.div>
 
                 {/* Password */}
                 <motion.div variants={itemVariants}>

@@ -60,10 +60,13 @@ export default function Login() {
       const pre = params.get('prefillEmail')
       if (pre) setEmail(pre)
       if (params.get('verified') === 'true') {
-        setInfoMessage('Your email is verified. Please sign in to continue.')
+        setInfoMessage('Email verified successfully. Please sign in to continue.')
       }
       if (params.get('verificationPending') === 'true') {
         setInfoMessage('Please verify your email before signing in. Check your inbox for the confirmation link.')
+      }
+      if (params.get('accountClosed') === 'true') {
+        setInfoMessage('This account is closed or suspended. Contact your administrator for help.')
       }
     } catch (e) {
       // ignore
@@ -174,6 +177,15 @@ export default function Login() {
         return 'This account does not exist in local Firebase Auth. Create a local admin account with the emulator setup command, then sign in again.'
       }
       return 'Wrong email or password. Please check your details and try again.'
+    }
+    if (message.includes('auth/backend-token-rejected')) {
+      return 'We could not verify your account with the deployed sign-in service. Please contact support.'
+    }
+    if (message.includes('auth/backend-unavailable')) {
+      return 'We could not verify your account right now. Please try again later.'
+    }
+    if (message.includes('auth/account-closed') || message.includes('auth/account-deactivated')) {
+      return 'This account is closed or suspended. Please contact your administrator.'
     }
     if (message.includes('auth/email-not-verified')) {
       return 'Please verify your email address before signing in. Check your inbox for the confirmation link.'

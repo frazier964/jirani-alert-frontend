@@ -1,77 +1,93 @@
 import { useEffect, useRef, useState } from 'react'
-import { CheckCircle2, Wifi, WifiOff } from 'lucide-react'
+import { CheckCircle2, WifiOff } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { flushQueuedProfileUpdates } from '../lib/auth'
 
+const LAST_TASK_STORAGE_KEY = 'jiranialert_last_task_path'
+
+// Auth/public pages are not tasks the user needs to be returned to.
+const AUTH_ROUTES = new Set(['/login', '/signup', '/register', '/verify-email'])
+
 export default function ConnectionStatus() {
+  const location = useLocation()
+  const navigate = useNavigate()
   const [status, setStatus] = useState(navigator.onLine ? 'online' : 'offline')
   const [showBackOnline, setShowBackOnline] = useState(false)
-  const [checking, setChecking] = useState(false)
   const timerRef = useRef(null)
+  const noticeTimerRef = useRef(null)
+  const offlineRef = useRef(!navigator.onLine)
+
+  // Remember the last task (page) the user was on so we can return them
+  // to it automatically when their internet connection comes back.
+  useEffect(() => {
+    const pathname = window.location.pathname
+    if (!AUTH_ROUTES.has(pathname.toLowerCase())) {
+      try {
+        sessionStorage.setItem(
+          LAST_TASK_STORAGE_KEY,
+          pathname + window.location.search + window.location.hash,
+        )
+      } catch {
+        // sessionStorage unavailable; returning to the last task won't be available.
+      }
+    }
+  }, [location])
 
   useEffect(() => {
-    let disposed = false
-    let wasOffline = !navigator.onLine
+    async function handleOnline() {
+      if (!navigator.onLine) return
+      const wasOffline = offlineRef.current
+      offlineRef.current = false
+      setStatus('online')
+      if (!wasOffline) return
 
-    async function verifyBackend() {
-      if (!navigator.onLine) {
-        setStatus('offline')
-        return false
-      }
-      setChecking(true)
+      setShowBackOnline(true)
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current)
+      noticeTimerRef.current = window.setTimeout(() => setShowBackOnline(false), 5000)
+      window.dispatchEvent(new CustomEvent('jiranialert_connection_restored'))
+      restoreLastTask()
       try {
-        const response = await fetch('/api/health', { cache: 'no-store' })
-        if (!response.ok) throw new Error('Backend unavailable')
-        return true
-      } catch {
-        return false
-      } finally {
-        if (!disposed) setChecking(false)
+        await flushQueuedProfileUpdates()
+      } catch (error) {
+        console.error('Unable to sync queued profile updates after reconnecting:', error)
       }
     }
 
-    async function handleOnline() {
-      setStatus('checking')
-      const backendOnline = await verifyBackend()
-      if (disposed) return
-      if (backendOnline) {
-        await flushQueuedProfileUpdates()
-        setStatus('online')
-        wasOffline = false
-        setShowBackOnline(true)
-        window.setTimeout(() => setShowBackOnline(false), 5000)
-        window.dispatchEvent(new CustomEvent('jiranialert_connection_restored'))
-      } else {
-        wasOffline = true
-        setStatus('offline')
+    function restoreLastTask() {
+      try {
+        const saved = sessionStorage.getItem(LAST_TASK_STORAGE_KEY)
+        const current =
+          window.location.pathname + window.location.search + window.location.hash
+        if (saved && saved.startsWith('/') && !saved.startsWith('//') && saved !== current) {
+          navigate(saved, { replace: true })
+          sessionStorage.removeItem(LAST_TASK_STORAGE_KEY)
+        }
+      } catch {
+        // Storage unavailable; nothing to restore.
       }
     }
 
     function handleOffline() {
-      wasOffline = true
+      offlineRef.current = true
       setStatus('offline')
+      setShowBackOnline(false)
     }
 
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
 
-    if (!navigator.onLine) setStatus('offline')
-    timerRef.current = window.setInterval(async () => {
-      if (!navigator.onLine) return
-      const backendOnline = await verifyBackend()
-      if (!disposed && backendOnline && wasOffline) await handleOnline()
-      else if (!disposed && !backendOnline) {
-        wasOffline = true
-        setStatus('offline')
-      }
-    }, 30000)
+    timerRef.current = window.setInterval(() => {
+      if (navigator.onLine && offlineRef.current) void handleOnline()
+      else if (!navigator.onLine && !offlineRef.current) handleOffline()
+    }, 10000)
 
     return () => {
-      disposed = true
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
       if (timerRef.current) window.clearInterval(timerRef.current)
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current)
     }
-  }, [])
+  }, [navigate])
 
   if (status === 'online' && !showBackOnline) return null
 
@@ -90,12 +106,11 @@ export default function ConnectionStatus() {
               : 'border-blue-200 bg-white/95 text-blue-900'
         }`}
       >
-        {status === 'offline' ? <WifiOff className="h-5 w-5 shrink-0" /> : status === 'online' ? <CheckCircle2 className="h-5 w-5 shrink-0" /> : <Wifi className="h-5 w-5 shrink-0" />}
+        {status === 'offline' ? <WifiOff className="h-5 w-5 shrink-0" /> : <CheckCircle2 className="h-5 w-5 shrink-0" />}
         <div className="min-w-0">
-          {status === 'offline' ? <p className="text-sm font-black">You’re offline. Check your connection and try again.</p> : <>
-            <p className="text-sm font-black">{status === 'online' ? 'You’re back online' : 'Checking connection'}</p>
-            <p className="text-xs leading-5">{status === 'online' ? 'Jirani Alert and the backend are connected again.' : checking ? 'Waiting for Jirani Alert to reconnect.' : 'Reconnecting to Jirani Alert.'}</p>
-          </>}
+          {status === 'offline'
+            ? <p className="text-sm font-black">You’re offline. Check your connection and try again.</p>
+            : <p className="text-sm font-black">You’re back online</p>}
         </div>
       </div>
     </div>

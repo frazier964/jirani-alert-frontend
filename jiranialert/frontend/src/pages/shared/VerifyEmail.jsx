@@ -1,99 +1,65 @@
-import React, { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { applyActionCode, getIdTokenResult } from 'firebase/auth'
+import { applyActionCode } from 'firebase/auth'
 import { auth, prodAuth } from '../../lib/firebase'
 
 export default function VerifyEmail() {
   const [searchParams] = useSearchParams()
-  const [message, setMessage] = useState('Verifying your email now...')
+  const mode = searchParams.get('mode')
+  const oobCode = searchParams.get('oobCode')
+  const accountType = searchParams.get('accountType')
+  const accountTypeLabel = {
+    resident: 'Resident',
+    responder: 'Emergency Responder',
+    admin: 'Administrator',
+  }[accountType] || ''
+  const linkIncomplete = mode !== 'verifyEmail' || !oobCode
+  const [message, setMessage] = useState(
+    accountTypeLabel ? `Verifying your ${accountTypeLabel} account email...` : 'Verifying your email now...',
+  )
+  const [verified, setVerified] = useState(false)
   const navigate = useNavigate()
+  const verificationStarted = useRef('')
 
   useEffect(() => {
-    const mode = searchParams.get('mode')
-    const oobCode = searchParams.get('oobCode')
+    if (linkIncomplete) return
 
-    if (mode !== 'verifyEmail' || !oobCode) {
-      setMessage('This verification link is incomplete or has expired. Return to login and request a fresh link.')
-      return
-    }
+    if (verificationStarted.current === oobCode) return
+    verificationStarted.current = oobCode
 
     async function verify() {
       try {
-        const currentUser = [auth?.currentUser, prodAuth?.currentUser].find((user) => user?.emailVerified)
-        let verificationAuth = null
-        if (currentUser && currentUser.emailVerified) {
-          setMessage('Your email is already verified. Redirecting you to your dashboard...')
-        } else {
-          // Try emulator first, then production
-          let verified = false
-          if (auth) {
-            try {
-              await applyActionCode(auth, oobCode)
-              verified = true
-              verificationAuth = auth
-            } catch (e) {
-              // Try production if emulator fails
-              if (prodAuth) {
-                try {
-                  await applyActionCode(prodAuth, oobCode)
-                  verified = true
-                  verificationAuth = prodAuth
-                } catch (prodError) {
-                  // Both failed
-                }
-              }
-            }
-          } else if (prodAuth) {
-            await applyActionCode(prodAuth, oobCode)
+        let lastError = null
+        let verified = false
+        for (const provider of [...new Set([auth, prodAuth].filter(Boolean))]) {
+          try {
+            await applyActionCode(provider, oobCode)
             verified = true
-            verificationAuth = prodAuth
-          }
-          
-          if (verified) {
-            setMessage('Email verified successfully. Redirecting you to your dashboard...')
-            try {
-              await verificationAuth?.currentUser?.reload()
-            } catch (reloadError) {
-              // The login page will retry verification state before allowing access.
-            }
-          } else {
-            setMessage('This verification link is invalid or has expired. Please request a new verification email.')
-            return
+            break
+          } catch (error) {
+            lastError = error
           }
         }
 
-        const verifiedUser = [
-          verificationAuth?.currentUser,
-          auth?.currentUser,
-          prodAuth?.currentUser,
-        ].find((user) => user?.emailVerified)
-        if (verifiedUser) {
-          await verifiedUser.reload()
-          const tokenResult = await getIdTokenResult(verifiedUser, true)
-          const role = tokenResult?.claims?.role || verifiedUser?.role || null
-          const dashboardRoute =
-            role === 'admin'
-              ? '/admin/dashboard'
-              : role === 'responder'
-              ? '/responder/dashboard'
-              : '/resident/dashboard'
-
-          window.setTimeout(() => {
-            navigate(dashboardRoute, { replace: true })
-          }, 1200)
-        } else {
-          window.setTimeout(() => {
-            navigate('/login?verified=true', { replace: true })
-          }, 1200)
+        if (!verified) {
+          throw lastError || new Error('No Firebase authentication provider is available.')
         }
-      } catch (error) {
-        setMessage('We could not verify this link. Please return to login and request a new verification email.')
+
+        setMessage(
+          accountTypeLabel
+            ? `${accountTypeLabel} account email verified successfully. Please sign in to continue.`
+            : 'Email verified successfully. Please sign in to continue.',
+        )
+        setVerified(true)
+        window.setTimeout(() => navigate('/login?verified=true', { replace: true }), 1200)
+      } catch {
+        setMessage('We could not verify this link. It may be invalid or expired. Please return to login and request a new verification email.')
       }
     }
 
     verify()
-  }, [navigate, searchParams])
+  }, [accountTypeLabel, linkIncomplete, navigate, oobCode, searchParams])
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center px-4 py-12">
@@ -108,10 +74,10 @@ export default function VerifyEmail() {
         </div>
 
         <div className="rounded-3xl border border-slate-700 bg-slate-950/80 p-8">
-          <p className="text-slate-300 text-base leading-7">{message}</p>
+          <p className="text-slate-300 text-base leading-7">{linkIncomplete ? 'This verification link is incomplete or has expired. Return to login and request a fresh link.' : message}</p>
           <div className="mt-8 flex flex-col gap-3">
             <Link
-              to="/login?verified=true"
+              to={verified ? '/login?verified=true' : '/login'}
               className="inline-flex items-center justify-center rounded-full bg-sky-500 px-6 py-3 font-semibold text-white transition hover:bg-sky-400"
             >
               Continue to login

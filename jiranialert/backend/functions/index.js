@@ -186,27 +186,26 @@ function getFrontendAppUrl(req) {
   return origin && isAllowedOrigin(origin) ? origin : getConfiguredFrontendAppUrl()
 }
 
-function normalizeVerificationLink(link, appUrl) {
-  const destination = getConfiguredFrontendAppUrl() === appUrl ? appUrl : (normalizeFrontendAppUrl(appUrl) || getConfiguredFrontendAppUrl())
+function normalizeVerificationLink(link, appUrl, role) {
+  const destination = normalizeFrontendAppUrl(appUrl) || getConfiguredFrontendAppUrl()
   try {
     const source = new URL(link)
-    // The Auth Emulator can generate links beginning with http://null/. Keep
-    // its one-time code but send the browser to our actual verification page.
-    if (source.hostname === 'null') {
-      const repaired = new URL(`${destination}/verify-email`)
-      for (const key of ['mode', 'oobCode']) {
-        const value = source.searchParams.get(key)
-        if (value) repaired.searchParams.set(key, value)
-      }
-      return repaired.toString()
+    const mode = source.searchParams.get('mode')
+    const oobCode = source.searchParams.get('oobCode')
+    if (mode !== 'verifyEmail' || !oobCode) {
+      throw new Error('Firebase returned an incomplete verification link')
     }
-    return source.toString()
-  } catch {
-    return `${destination}/verify-email`
+    const verificationPage = new URL('/verify-email', destination)
+    verificationPage.searchParams.set('mode', mode)
+    verificationPage.searchParams.set('oobCode', oobCode)
+    if (normalizeRole(role)) verificationPage.searchParams.set('accountType', normalizeRole(role))
+    return verificationPage.toString()
+  } catch (error) {
+    throw new Error(`Unable to create a valid verification link: ${error.message}`)
   }
 }
 
-async function generateEmailVerificationLink(to, appUrl) {
+async function generateEmailVerificationLink(to, appUrl, role) {
   const destinationAppUrl = normalizeFrontendAppUrl(appUrl) || getConfiguredFrontendAppUrl()
   if (!to) {
     throw new Error('Recipient email is required for verification link generation')
@@ -217,8 +216,7 @@ async function generateEmailVerificationLink(to, appUrl) {
     handleCodeInApp: true,
   })
 
-  console.log(`Generated verification link for ${to}`)
-  return normalizeVerificationLink(link, destinationAppUrl)
+  return normalizeVerificationLink(link, destinationAppUrl, role)
 }
 
 async function sendSignupConfirmationEmail({ to, displayName, firstName, fullName, role, verificationLink, appUrl }) {
@@ -255,7 +253,7 @@ async function sendSignupConfirmationEmail({ to, displayName, firstName, fullNam
       `Open Jirani Alert: ${resolvedAppUrl}`,
       '',
       'Stay safe,',
-      'Jirani Alert Team',
+      'JIRANIALERT team',
     ].join('\n'),
     html: `
       <div style="margin:0;padding:0;background:#eef4fb">
@@ -284,6 +282,7 @@ async function sendSignupConfirmationEmail({ to, displayName, firstName, fullNam
               <p style="margin:18px 0 0;font-size:13px;color:#64748b">Open Jirani Alert: <a href="${htmlAppUrl}" style="color:#2563eb;text-decoration:none">${htmlAppUrl}</a></p>
             </div>
           </div>
+          <p style="margin:18px 0 0;text-align:center;font-size:13px;font-weight:700;letter-spacing:0.08em;color:#475569">JIRANIALERT team</p>
         </div>
       </div>
     `,
@@ -616,7 +615,7 @@ exports.resendVerificationEmail = onRequest({ region: 'us-central1' }, async (re
       throw error
     }
 
-    const verificationLink = await generateEmailVerificationLink(email, appUrl)
+    const verificationLink = await generateEmailVerificationLink(email, appUrl, role)
     const result = await sendSignupConfirmationEmail({ to: email, displayName, firstName, fullName, role, verificationLink, appUrl })
     if (!result.sent) {
       const error = new Error(result.reason || 'Unable to send verification email')
@@ -668,13 +667,23 @@ async function requireUser(req) {
     throw error
   }
 
+  let user
   try {
-    return await admin.auth().verifyIdToken(match[1])
-  } catch (e) {
+    user = await admin.auth().verifyIdToken(match[1])
+  } catch {
     const error = new Error('Invalid or expired Firebase ID token')
     error.status = 401
     throw error
   }
+
+  const profileSnapshot = await db.collection('profiles').doc(user.uid).get()
+  const accountStatus = String(profileSnapshot.data()?.accountStatus || '').toLowerCase()
+  if (['suspended', 'deactivated', 'rejected'].includes(accountStatus)) {
+    const error = new Error('This account is closed or suspended')
+    error.status = 403
+    throw error
+  }
+  return user
 }
 
 async function optionalUser(req) {
@@ -692,7 +701,7 @@ async function requireResponderUser(req) {
   const user = await requireUser(req)
   const profileSnap = await db.collection('profiles').doc(user.uid).get().catch(() => null)
   const profile = profileSnap?.data?.() || {}
-  const role = normalizeRole(user.role) || normalizeRole(profile.role) || normalizeRole(profile.accountType)
+  const role = normalizeRole(profile.role) || normalizeRole(profile.accountType) || normalizeRole(user.role)
   if (!['responder', 'admin'].includes(role)) {
     const error = new Error('Responder access is required')
     error.status = 403
@@ -714,16 +723,22 @@ async function requireResponderUser(req) {
 async function resolveRequestUserRole(user) {
   const profileSnap = await db.collection('profiles').doc(user.uid).get().catch(() => null)
   const profile = profileSnap?.data?.() || {}
-  return normalizeRole(user.role) || normalizeRole(profile.role) || normalizeRole(profile.accountType) || 'resident'
+  return normalizeRole(profile.role) || normalizeRole(profile.accountType) || normalizeRole(user.role) || 'resident'
 }
 
 async function requireLocalAdminUser(req) {
   const user = await requireUser(req)
   const profileSnap = await db.collection('profiles').doc(user.uid).get()
   const profile = profileSnap.exists ? profileSnap.data() || {} : {}
-  const role = normalizeRole(user.role) || normalizeRole(profile.role) || normalizeRole(profile.accountType)
+  const role = normalizeRole(profile.role) || normalizeRole(profile.accountType) || normalizeRole(user.role)
   if (role !== 'admin') {
     const error = new Error('Local admin access is required')
+    error.status = 403
+    throw error
+  }
+
+  if (['suspended', 'deactivated', 'rejected'].includes(String(profile.accountStatus || '').toLowerCase())) {
+    const error = new Error('This administrator account is closed')
     error.status = 403
     throw error
   }
@@ -1440,6 +1455,15 @@ exports.manageLocalUser = onRequest({ region: 'us-central1' }, async (req, res) 
     }
 
     await userRef.set(updates, { merge: true })
+    if (action === 'role' && target.email) {
+      const email = String(target.email).trim().toLowerCase()
+      if (email) {
+        await db.collection('accountRoles').doc(email).set(
+          { uid: userId, email, role: updates.role, updatedAt: now },
+          { merge: true },
+        )
+      }
+    }
     await writeLocalAdminAudit({
       admin: adminUser,
       action: `user_${action}`,
@@ -1682,6 +1706,11 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
   try {
     requireMethod(req, 'POST')
     const user = await requireUser(req)
+    if (!user.email || user.firebase?.sign_in_provider === 'anonymous') {
+      const error = new Error('An email-based account is required to register')
+      error.status = 400
+      throw error
+    }
     const body = req.body || {}
     const appUrl = getFrontendAppUrl(req)
 
@@ -1689,17 +1718,13 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
     const lastName = typeof body.lastName === 'string' ? body.lastName.trim() : ''
     const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : ''
     const displayName = (typeof body.displayName === 'string' ? body.displayName.trim() : '') || firstName
-    const requestedRole = typeof body.role === 'string' ? body.role.trim() : 'resident'
-    // Account creation is never allowed to grant administrator privileges from
-    // the browser. A first administrator must be provisioned by an operator
-    // using the trusted bootstrap email configured in the Functions runtime.
-    const bootstrapAdminEmail = getEnv('BOOTSTRAP_ADMIN_EMAIL').toLowerCase()
-    const isConfiguredBootstrapAdmin = Boolean(bootstrapAdminEmail && user.email && user.email.toLowerCase() === bootstrapAdminEmail)
-    const role = requestedRole === 'admin' && !isConfiguredBootstrapAdmin
-      ? 'resident'
-      : allowedRoles.has(requestedRole)
-        ? requestedRole
-        : 'resident'
+    const requestedRole = typeof body.role === 'string' ? body.role.trim().toLowerCase() : ''
+    if (!['resident', 'responder'].includes(requestedRole)) {
+      const error = new Error('A valid resident or responder account type is required')
+      error.status = 400
+      throw error
+    }
+    const role = requestedRole
     const estateId = typeof body.estateId === 'string' ? body.estateId.trim().slice(0, 120) : ''
     if (!estateId) {
       const error = new Error('An Estate ID is required to link this account to its community')
@@ -1772,7 +1797,7 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
 
     let verificationEmail = { sent: false, reason: 'Email is not configured' }
     try {
-      const verificationLink = await generateEmailVerificationLink(email, appUrl)
+      const verificationLink = await generateEmailVerificationLink(email, appUrl, role)
       verificationEmail = await sendSignupConfirmationEmail({ to: email, displayName, firstName, fullName, role, verificationLink, appUrl })
     } catch (emailError) {
       verificationEmail = { sent: false, reason: emailError.message || 'Verification email could not be sent' }
@@ -2820,19 +2845,26 @@ exports.clearNotifications = onRequest({ region: 'us-central1' }, async (req, re
   }
 })
 
-// Get user profile (public)
+// Profiles are available only to their authenticated owner; estate-wide admin
+// views use the dedicated admin dashboard endpoint.
 exports.getUserProfile = onRequest({ region: 'us-central1' }, async (req, res) => {
   setCors(req, res)
   if (handleOptions(req, res)) return
 
   try {
     requireMethod(req, 'GET')
+    const user = await requireUser(req)
     const requestPath = String(req.path || req.url || '').split('?')[0].replace(/^\/+/, '')
     const pathParts = requestPath.split('/').filter(Boolean)
     const userId = String(req.query.userId || pathParts[1] || pathParts[0] || '').trim()
     if (!userId) {
       const error = new Error('userId is required in path')
       error.status = 400
+      throw error
+    }
+    if (userId !== user.uid) {
+      const error = new Error('You can only access your own profile')
+      error.status = 403
       throw error
     }
 
@@ -2886,8 +2918,9 @@ exports.getUserProfile = onRequest({ region: 'us-central1' }, async (req, res) =
       // durable Auth record.
       const emailVerified = Boolean(authUser.emailVerified || currentProfile.emailVerified)
       resolvedProfile.emailVerified = emailVerified
-      const accountStatus = String(currentProfile.accountStatus || '').toLowerCase() === 'deactivated'
-        ? 'deactivated'
+      const currentStatus = String(currentProfile.accountStatus || '').toLowerCase()
+      const accountStatus = ['suspended', 'deactivated', 'rejected'].includes(currentStatus)
+        ? currentStatus
         : emailVerified
         ? 'active'
         : 'pending_verification'

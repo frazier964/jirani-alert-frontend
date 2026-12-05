@@ -159,7 +159,7 @@ export default function AdminDashboard() {
     try {
       await logout()
       setLogoutOpen(false)
-      navigate('/', { replace: true })
+      navigate('/login', { replace: true })
     } finally {
       setLogoutBusy(false)
     }

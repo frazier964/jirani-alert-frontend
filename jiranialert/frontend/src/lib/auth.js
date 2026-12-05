@@ -91,17 +91,6 @@ function setCachedRoleForEmail(email, role) {
   }
 }
 
-function getCachedRoleForEmail(email) {
-  const normalizedEmail = String(email || '').trim().toLowerCase()
-  if (!normalizedEmail) return null
-
-  try {
-    return normalizeAccountRole(getRoleCache()[normalizedEmail])
-  } catch (e) {
-    return null
-  }
-}
-
 export function getPreferredUserName(profile) {
   const firstName = String(profile?.firstName || '').trim()
   if (firstName) return firstName
@@ -198,39 +187,6 @@ async function getRoleIndexForEmail(email) {
   return normalizeAccountRole(data.role) ? data : null
 }
 
-export async function repairExistingSignupProfile({ email, password, role, displayName, firstName = '', lastName = '', fullName = '', responderCategory = '' }) {
-  const normalizedEmail = getEmailRoleId(email)
-  const normalizedPassword = String(password || '')
-  const normalizedRole = normalizeAccountRole(role)
-  if (!auth || !normalizedEmail || !normalizedPassword || !normalizedRole) return null
-
-  const previousUser = auth.currentUser || null
-  try {
-    const credential = await signInWithEmailAndPassword(auth, normalizedEmail, normalizedPassword)
-    const user = credential.user
-    const profile = await saveProfileForUser({
-      user,
-      role: normalizedRole,
-      displayName,
-      firstName,
-      lastName,
-      fullName,
-      responderCategory,
-      accountStatus: user.emailVerified ? 'active' : 'pending_verification',
-    })
-    setCachedRoleForEmail(user.email, normalizedRole)
-    return profile
-  } finally {
-    if (!previousUser && auth.currentUser) {
-      try {
-        await fbSignOut(auth)
-      } catch (e) {
-        // ignore sign out errors after profile repair
-      }
-    }
-  }
-}
-
 async function waitForAuthReady() {
   if (!auth && !prodAuth) return null
   if (auth?.currentUser) return auth.currentUser
@@ -289,7 +245,7 @@ export function getActiveAuth() {
 }
 
 function isAccountDeactivated(profile) {
-  return String(profile?.accountStatus || '').toLowerCase() === 'deactivated'
+  return ['suspended', 'deactivated', 'rejected'].includes(String(profile?.accountStatus || '').toLowerCase())
 }
 
 export async function isBackendAvailable() {
@@ -435,6 +391,9 @@ export function getCurrentUser() {
 export async function registerUser({ email, password, role = 'resident', firstName = '', lastName = '', displayName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', responderCategory = '' }) {
   if (!auth) throw new Error('Firebase not configured')
   const usingEmulators = await waitForFirebaseReady()
+  if (!['resident', 'responder'].includes(role)) {
+    throw new Error('Only resident and responder accounts can be created through signup.')
+  }
   const normalizedEmail = String(email || '').trim().toLowerCase()
   const normalizedPassword = String(password || '')
   const resolvedFirstName = String(firstName || displayName || '').trim()
@@ -672,35 +631,13 @@ export async function loginUser({ email, password }) {
   }
 
   const cachedProfile = getCurrentUser()
-  const cachedRole = normalizeAccountRole(cachedProfile?.role)
-  const cachedEmailRole = getCachedRoleForEmail(user.email)
-  const resolvedCachedRole = cachedRole || cachedEmailRole
-
-  // A previously resolved role is enough to route immediately. Profile
-  // hydration is still used below for first-time or uncached sign-ins.
-  if (
-    resolvedCachedRole &&
-    (!cachedProfile?.email || cachedProfile.email === user.email) &&
-    !isAccountDeactivated(cachedProfile)
-  ) {
-    const profile = {
-      ...cachedProfile,
-      id: user.uid,
-      uid: user.uid,
-      email: user.email,
-      role: resolvedCachedRole,
-    }
-    setCurrentUserLocal(profile)
-    cacheAccountPreferences(profile)
-    emitProfileUpdated(profile)
-    return { ...profile, authSource }
-  }
 
   // fetch persisted profile from backend first, then fallback to Firestore
   let profile = { id: user.uid, email: user.email }
   let loadedFromBackend = false
   let backendSourceUrl = null
   let tokenRole = null
+  let backendAuthFailure = null
   // Do not block a successful sign-in on the optional Functions health check.
   // If the backend is available, the profile request below loads it; otherwise
   // the existing Firestore fallbacks resolve the account locally.
@@ -713,7 +650,7 @@ export async function loginUser({ email, password }) {
       if (!candidateUrl) continue
       try {
         const res = await fetch(
-          `${candidateUrl}/getUserProfile/${encodeURIComponent(user.uid)}?userId=${encodeURIComponent(user.uid)}`,
+          `${candidateUrl}/getUserProfile?userId=${encodeURIComponent(user.uid)}`,
           {
             method: 'GET',
             headers: {
@@ -722,14 +659,37 @@ export async function loginUser({ email, password }) {
           },
         )
         const data = await res.json().catch(() => ({}))
+        if (res.status === 401) {
+          backendAuthFailure = new Error(
+            'auth/backend-token-rejected: The deployed account service could not verify this sign-in. Please contact support.',
+          )
+          break
+        }
+        if (res.status === 403) {
+          backendAuthFailure = new Error(
+            `auth/account-closed: ${data?.error || 'This account is closed or suspended. Please contact your administrator.'}`,
+          )
+          break
+        }
+        if (import.meta.env.PROD && !res.ok) {
+          backendAuthFailure = new Error(
+            'auth/backend-unavailable: The deployed account service is unavailable. Please try again later.',
+          )
+          break
+        }
         if (res.ok && data?.profile) {
           profile = { id: user.uid, email: user.email, ...(data.profile || {}) }
           loadedFromBackend = true
           backendSourceUrl = candidateUrl
           break
         }
-      } catch (e) {
-        // try the next backend candidate
+      } catch {
+        if (import.meta.env.PROD) {
+          backendAuthFailure = new Error(
+            'auth/backend-unavailable: The deployed account service is unavailable. Please try again later.',
+          )
+          break
+        }
       }
     }
 
@@ -752,8 +712,17 @@ export async function loginUser({ email, password }) {
         // ignore repair failures
       }
     }
-  } catch (e) {
-    // ignore backend profile fetch failure and fallback to Firestore
+  } catch {
+    if (import.meta.env.PROD && !backendAuthFailure) {
+      backendAuthFailure = new Error(
+        'auth/backend-unavailable: The deployed account service is unavailable. Please try again later.',
+      )
+    }
+  }
+
+  if (backendAuthFailure) {
+    await logout()
+    throw backendAuthFailure
   }
 
   if ((!loadedFromBackend || !normalizeAccountRole(profile.role)) && profile.id === user.uid && profile.email === user.email && firestore) {
@@ -804,59 +773,31 @@ export async function loginUser({ email, password }) {
   const resolvedProfileRole = resolveAccountRole(profile)
   const resolvedRole =
     resolvedProfileRole ||
-    cachedRole ||
-    cachedEmailRole ||
     tokenRole ||
     normalizeAccountRole(user?.role)
 
   if (!normalizeAccountRole(profile.role) && resolvedRole && (!profile.email || profile.email === user.email)) {
     profile = {
       ...profile,
-      ...cachedProfile,
+      ...(cachedProfile?.uid === user.uid || cachedProfile?.id === user.uid ? cachedProfile : {}),
       id: user.uid,
       email: user.email,
       role: resolvedRole,
     }
   }
 
-  if (!normalizeAccountRole(profile.role)) {
-    if (!resolvedRole) {
-      // If no role is found anywhere, default to 'resident' instead of throwing
-      // This handles cases where the profile was created but role wasn't saved properly
-      console.warn('No role found for user, defaulting to resident. User:', user.uid, 'Email:', user.email)
-      profile.role = 'resident'
-      // Save the default role to prevent future issues
-      if (firestore) {
-        try {
-          await saveProfileForUser({
-            user,
-            role: 'resident',
-            displayName: profile.displayName || user.displayName || '',
-            accountStatus: user.emailVerified ? 'active' : 'pending_verification',
-          })
-        } catch (saveError) {
-          // Ignore save errors - we still allow login with default role
-        }
-      }
-    } else {
-      profile.role = resolvedRole
-    }
-  } else {
-    profile.role = resolvedRole
+  if (!resolvedRole) {
+    await logout()
+    throw new Error('auth/account-role-unknown: Your account type could not be resolved. Please contact support.')
   }
+  profile.role = resolvedRole
 
   setCurrentUserLocal(profile)
   emitProfileUpdated(profile)
 
   if (isAccountDeactivated(profile)) {
-    try {
-      await fbSignOut(auth)
-    } catch (e) {
-      // ignore
-    }
-    setCurrentUserLocal(null)
-    emitProfileUpdated(null)
-    throw new Error('auth/account-deactivated: This account has been deactivated. Please contact support.')
+    await logout()
+    throw new Error('auth/account-closed: This account is closed or suspended. Please contact your administrator.')
   }
 
   return { ...profile, authSource }
@@ -1065,7 +1006,7 @@ export function initAuthListener() {
       try {
         const token = await user.getIdToken()
         const res = await fetch(
-          `${BACKEND_URL}/getUserProfile/${encodeURIComponent(user.uid)}?userId=${encodeURIComponent(user.uid)}`,
+          `${BACKEND_URL}/getUserProfile?userId=${encodeURIComponent(user.uid)}`,
           {
             method: 'GET',
             headers: {

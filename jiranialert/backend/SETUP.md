@@ -89,6 +89,13 @@ VITE_FUNCTIONS_BASE=/api
 
 If not set, it defaults to the above.
 
+Browser builds use the same-origin `/api` proxy even if a direct Functions URL is
+present in `VITE_BACKEND_URL` or `VITE_FUNCTIONS_BASE`. In Vercel, the API proxy
+forwards to `VERCEL_BACKEND_ORIGIN` (or the default Jirani Alert Functions
+origin). Deploy the Functions to the same Firebase project used by the frontend;
+production login fails closed if the profile endpoint rejects the token or is
+unavailable, rather than routing from a potentially mismatched client profile.
+
 For local development, Vite proxies `/api` to the emulator at `http://127.0.0.1:5005/jiranialert/us-central1`, so the browser and production deploy both use the same request path.
 
 ### Signup Confirmation Email

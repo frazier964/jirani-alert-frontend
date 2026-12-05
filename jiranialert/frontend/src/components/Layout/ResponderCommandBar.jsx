@@ -34,7 +34,7 @@ export default function ResponderCommandBar() {
     try {
       await logoutUser()
       setLogoutNotice()
-      navigate('/', { replace: true })
+      navigate('/login', { replace: true })
     } finally {
       setLogoutBusy(false)
     }

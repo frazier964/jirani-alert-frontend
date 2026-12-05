@@ -12,6 +12,7 @@ service cloud.firestore {
 
     function adminOwnsEstate(resourceData) {
       return request.auth.token.role == 'admin'
+        && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'admin'
         && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.estateId == resourceData.estateId;
     }
 
@@ -19,6 +20,7 @@ service cloud.firestore {
       let profile = get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data;
       return signedIn()
         && request.auth.token.get('role', '') == 'responder'
+        && profile.role == 'responder'
         && profile.accountStatus.lower() == 'active'
         && (!('verificationStatus' in profile)
           || profile.verificationStatus.lower() in ['verified', 'approved']);
@@ -32,7 +34,13 @@ service cloud.firestore {
 
     match /profiles/{userId} {
       allow create: if ownsUserDocument(userId)
+        && request.auth.token.get('email_verified', false) == false
         && request.resource.data.role in ['resident', 'responder']
+        && request.resource.data.email.lower() == request.auth.token.email.lower()
+        && request.resource.data.estateId is string
+        && request.resource.data.estateId.size() > 0
+        && request.resource.data.accountStatus == 'pending_verification'
+        && request.resource.data.emailVerified == false
         && !request.resource.data.keys().hasAny([
           'reviewedBy', 'reviewedAt', 'rejectionReason',
           'additionalDocumentsRequest', 'suspensionReason'
@@ -45,7 +53,10 @@ service cloud.firestore {
       allow update: if ownsUserDocument(userId)
         && request.resource.data.role == resource.data.role
         && request.resource.data.accountStatus == resource.data.accountStatus
+        && request.resource.data.get('accountType', '') == resource.data.get('accountType', '')
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'emailVerified', 'estateId', 'assignedEstateId', 'uid', 'email',
+          'accountType', 'createdAt',
           'verificationStatus', 'reviewedBy', 'reviewedAt', 'rejectionReason',
           'additionalDocumentsRequest', 'suspensionReason'
         ]);
