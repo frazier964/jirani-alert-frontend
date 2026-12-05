@@ -10,13 +10,21 @@ async function request(endpoint, method = 'GET', body = null) {
     throw new Error('Sign in with an administrator account to use the admin portal')
   }
 
+  const estateId = typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search).get('estateId')
+    : null
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+  const requestUrl = new URL(`${BACKEND_URL}/${endpoint}`, origin)
+  const requestBody = body && estateId ? { ...body, estateId } : body
+  if (estateId) requestUrl.searchParams.set('estateId', estateId)
+
   const send = async (forceRefresh = false) => {
     const token = await activeAuth.currentUser.getIdToken(forceRefresh)
     if (!token) throw new Error('You must be signed in to use the admin portal')
-    return fetch(`${BACKEND_URL}/${endpoint}`, {
+    return fetch(requestUrl.toString(), {
       method,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: body ? JSON.stringify(body) : undefined,
+      body: requestBody ? JSON.stringify(requestBody) : undefined,
     })
   }
 
@@ -28,6 +36,9 @@ async function request(endpoint, method = 'GET', body = null) {
 }
 
 export const getAdminDashboard = () => request('getLocalAdminDashboard')
+export const getSuperAdminDashboard = () => request('getSuperAdminDashboard')
+export const reviewSuperAdminApplication = (userId, decision) =>
+  request('reviewSuperAdminApplication', 'POST', { userId, decision })
 export const reviewResident = (residentId, action, reason = '') => request('reviewLocalResident', 'POST', { residentId, action, reason })
 export const moderateAlert = (alertId, action) => request('moderateLocalAlert', 'POST', { alertId, action })
 export const moderateAlertWithReason = (alertId, action, reason = '') =>

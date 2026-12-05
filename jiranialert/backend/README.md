@@ -45,6 +45,18 @@ npm run bootstrap:local-admin
 
 The command prompts for an email, hidden password, and estate ID, then creates the Auth user and admin profile only in the emulators at `127.0.0.1:9099` and `127.0.0.1:9001`. It does not import production accounts or create responder records. To display actual responders locally, import their real Firestore data into the Firestore emulator.
 
+### Superadmin account
+
+The superadmin is a single trusted account per Firebase project. From `backend/functions`, run:
+
+```powershell
+npm run bootstrap:superadmin
+```
+
+Choose `emulator` to bootstrap the local Auth and Firestore emulators, or `production` to use Application Default Credentials for the `jiranialert` project. Production requires an explicit confirmation; both modes ask you to confirm email ownership. For a new account, enter a strong replacement password twice in the hidden terminal prompt. Existing Auth users must explicitly confirm promotion; their password is not changed by this script. Deploy the reviewed Functions and frontend changes before creating the production account so role resolution and the dashboard route are available. Run it separately for the emulator and production because their user stores are independent.
+
+Never put passwords in source, shell arguments, deployment configuration, or chat. Do not deploy credentials. The frontend/backend changes do not provision accounts or modify production data; deploy Functions only after reviewing and testing them.
+
 6. Deploy:
 
 ```bash
@@ -67,6 +79,7 @@ npx firebase deploy --only functions,firestore:indexes
 ## Functions
 
 - `health`: checks that the backend is running.
+- `createUserProfile`: creates resident/responder profiles and records Local Admin requests without granting admin privileges.
 - `createEmergencyReport`: creates a report, alert, and reporter notification.
 - `activateEmergency`: creates an idempotent public emergency alert and notifies responders.
 - `listEmergencyReports`: returns reports for a user, or all reports for responders/admins.
@@ -74,6 +87,11 @@ npx firebase deploy --only functions,firestore:indexes
 - `markNotificationRead`: marks a notification as read.
 - `submitSupportRequest`: validates and rate-limits guest support submissions, stores the request, and attempts requester/admin email notifications.
 - `getLocalAdminDashboard`: includes support requests for authenticated, estate-assigned administrators.
+- `getSuperAdminDashboard`: returns the global profile directory, estate summaries, and pending Local Admin requests to the singleton superadmin.
+- `reviewSuperAdminApplication`: allows only the singleton superadmin to approve or reject verified Local Admin requests.
+- `manageLocalUser`: manages estate-scoped accounts; only the superadmin can manage administrator accounts.
+
+Public signup can request Local Admin access, but the account remains a resident until the superadmin approves it. Superadmin access is checked against both the account role and the server-only `systemConfig/superadmin` singleton. The `bootstrap:local-admin` script remains emulator-only and does not create superadmins.
 
 Guest requests are stored in the private `supportRequests` collection. Client Firestore access to requests and rate-limit records is denied; administrators read requests through the authenticated dashboard function. The requester receipt and admin notification use the existing SMTP settings. Admin recipients come from `SUPER_ADMIN_EMAILS` and registered profiles with `role: "admin"` and an email address. A receipt confirms submission but does not verify ownership of the supplied email address.
 

@@ -23,8 +23,8 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { getCurrentUser, logout } from '../../lib/auth'
-import { createBroadcast, getAdminDashboard, manageIncident, manageUser, moderateAlertWithReason, reviewResponder, reviewResident, removeBroadcast, updateBroadcast } from '../../lib/adminApi'
+import { getCurrentUser, logout, normalizeAccountRole } from '../../lib/auth'
+import { createBroadcast, getAdminDashboard, manageIncident, manageUser, moderateAlertWithReason, reviewResponder, reviewResident, removeBroadcast, reviewSuperAdminApplication, updateBroadcast } from '../../lib/adminApi'
 import AdminSettings from './AdminSettings'
 import LogoutConfirmModal from '../../components/LogoutConfirmModal'
 
@@ -44,6 +44,14 @@ const navigation = [
 ]
 
 const titleByPage = Object.fromEntries(navigation.map(([id, label]) => [id, label]))
+
+function adminRoute(path, estateId) {
+  if (!estateId) return path
+  const [pathname, search = ''] = path.split('?')
+  const params = new URLSearchParams(search)
+  params.set('estateId', estateId)
+  return `${pathname}?${params.toString()}`
+}
 
 const demoAdminData = {
   jurisdictionName: 'JiraniAlert Demo Estate',
@@ -138,6 +146,8 @@ export default function AdminWorkspace({ section: sectionProp }) {
   const params = useParams()
   const section = sectionProp || params.section || 'dashboard'
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const estateId = searchParams.get('estateId')
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -151,6 +161,7 @@ export default function AdminWorkspace({ section: sectionProp }) {
   const [logoutBusy, setLogoutBusy] = useState(false)
   const [broadcast, setBroadcast] = useState({ id: '', title: '', message: '', severity: 'Info' })
   const currentUser = getCurrentUser()
+  const isSuperAdmin = normalizeAccountRole(currentUser?.role || currentUser?.accountType) === 'superadmin'
 
   const load = async () => {
     setLoading(true)
@@ -262,7 +273,7 @@ export default function AdminWorkspace({ section: sectionProp }) {
           </div>
           <nav className="space-y-1 px-4 py-7">
             {navigation.map(([id, label, Icon, to]) => (
-              <Link key={id} to={to} onClick={() => setMobileNavOpen(false)} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold transition hover:-translate-y-0.5 hover:bg-white/10 hover:text-white ${section === id ? 'bg-white text-slate-900 shadow-sm' : ''}`}>
+              <Link key={id} to={adminRoute(to, isSuperAdmin ? estateId : '')} onClick={() => setMobileNavOpen(false)} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold transition hover:-translate-y-0.5 hover:bg-white/10 hover:text-white ${section === id ? 'bg-white text-slate-900 shadow-sm' : ''}`}>
                 <Icon className={`h-[18px] w-[18px] ${section === id ? 'text-blue-600' : 'text-slate-500'}`} />{label}
               </Link>
             ))}
@@ -286,7 +297,7 @@ export default function AdminWorkspace({ section: sectionProp }) {
                 <p className="font-black">JIRANI<span className="text-red-600">ALERT</span></p>
               </div>
               <div className="hidden sm:block"><p className="text-xs font-bold uppercase tracking-[0.18em] text-slate-400">Admin workspace</p><p className="mt-1 text-sm font-bold text-slate-700">{data?.jurisdictionName || 'Assigned estate'}</p></div>
-              <div className="ml-auto flex items-center gap-3"><button type="button" onClick={load} aria-label="Refresh" className="rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50"><RefreshCw className={`h-5 w-5 ${loading ? 'animate-spin' : ''}`} /></button><button type="button" onClick={requestSignOut} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">Sign out</button></div>
+              <div className="ml-auto flex items-center gap-3">{isSuperAdmin ? <Link to="/superadmin/dashboard" className="rounded-xl border border-blue-200 px-4 py-2 text-sm font-bold text-blue-700 hover:bg-blue-50">Superadmin</Link> : null}<button type="button" onClick={load} aria-label="Refresh" className="rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50"><RefreshCw className={`h-5 w-5 ${loading ? 'animate-spin' : ''}`} /></button><button type="button" onClick={requestSignOut} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50">Sign out</button></div>
             </div>
           </header>
 
@@ -294,7 +305,7 @@ export default function AdminWorkspace({ section: sectionProp }) {
             <div className="mb-7 flex flex-col justify-between gap-4 md:flex-row md:items-end"><div><p className="text-sm font-bold text-blue-600">JiraniAlert administration</p><h1 className="mt-2 text-3xl font-black tracking-tight text-slate-950">{titleByPage[section] || 'Admin workspace'}</h1><p className="mt-2 text-sm text-slate-500">Manage verified community operations with actions recorded in the audit log.</p></div>{['dashboard', 'announcements'].includes(section) ? <button type="button" onClick={openNewBroadcast} className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-5 py-3 text-sm font-bold text-white hover:bg-red-700"><Megaphone className="h-4 w-4" /> New announcement</button> : null}</div>
             {error ? <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{error}</div> : null}
             {notice ? <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{notice}</div> : null}
-            {loading && !data ? <div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading verified administrator data...</div> : <PageContent section={section} data={data} query={query} setQuery={setQuery} filteredUsers={filteredUsers} workingId={workingId} run={run} openEditBroadcast={openEditBroadcast} deleteBroadcast={deleteBroadcast} />}
+            {loading && !data ? <div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading verified administrator data...</div> : <PageContent section={section} data={data} query={query} setQuery={setQuery} filteredUsers={filteredUsers} workingId={workingId} run={run} openEditBroadcast={openEditBroadcast} deleteBroadcast={deleteBroadcast} estateId={isSuperAdmin ? estateId : ''} isSuperAdmin={isSuperAdmin} />}
           </div>
         </div>
       </div>
@@ -307,7 +318,7 @@ export default function AdminWorkspace({ section: sectionProp }) {
             <button type="button" onClick={() => setMobileNavOpen(false)} aria-label="Close admin navigation" className="rounded-lg p-2 hover:bg-white/10"><X className="h-5 w-5" /></button>
           </div>
           <nav className="space-y-1 overflow-y-auto px-4 py-6">
-            {navigation.map(([id, label, Icon, to]) => <Link key={id} to={to} onClick={() => setMobileNavOpen(false)} className={`flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-semibold transition hover:-translate-y-0.5 hover:bg-white/10 hover:text-white ${section === id ? 'bg-white text-slate-900 shadow-sm' : ''}`}><Icon className={`h-[18px] w-[18px] ${section === id ? 'text-blue-600' : 'text-slate-500'}`} />{label}</Link>)}
+            {navigation.map(([id, label, Icon, to]) => <Link key={id} to={adminRoute(to, isSuperAdmin ? estateId : '')} onClick={() => setMobileNavOpen(false)} className={`flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-semibold transition hover:-translate-y-0.5 hover:bg-white/10 hover:text-white ${section === id ? 'bg-white text-slate-900 shadow-sm' : ''}`}><Icon className={`h-[18px] w-[18px] ${section === id ? 'text-blue-600' : 'text-slate-500'}`} />{label}</Link>)}
           </nav>
         </aside>
       </div> : null}
@@ -318,13 +329,13 @@ export default function AdminWorkspace({ section: sectionProp }) {
   )
 }
 
-function PageContent({ section, data, query, setQuery, filteredUsers, workingId, run, openEditBroadcast, deleteBroadcast }) {
+function PageContent({ section, data, query, setQuery, filteredUsers, workingId, run, openEditBroadcast, deleteBroadcast, estateId, isSuperAdmin }) {
   const navigate = useNavigate()
   const stats = data?.stats || {}
   if (section === 'dashboard') return <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Card title="Registered residents" value={stats.totalResidents ?? 0} icon={Users} /><Card title="Responders" value={stats.totalResponders ?? 0} icon={ShieldCheck} tone="text-emerald-600" /><Card title="Active incidents" value={stats.activeIncidents ?? 0} icon={AlertTriangle} tone="text-red-600" /><Card title="Resolved incidents" value={stats.resolvedIncidents ?? 0} icon={Check} tone="text-emerald-600" /></div><section className="mt-6 grid gap-5 xl:grid-cols-2"><Panel title="Recent incidents" icon={ClipboardList}>{(data?.incidents || []).slice(0, 6).map((incident) => <Row key={incident.id} title={incident.title || incident.type || 'Incident'} detail={`${incident.location || 'Location unavailable'} · ${valueDate(incident.createdAt)}`} right={<Badge value={incident.status} />} />)}{!(data?.incidents || []).length ? <Empty text="No incidents are available for this estate." /> : null}</Panel><Panel title="Responder verification" icon={ShieldCheck}>{(data?.pendingResponders || []).map((responder) => <Row key={responder.id} title={responder.fullName || responder.email} detail={responder.email || 'Email unavailable'} right={<button type="button" disabled={workingId === responder.id} onClick={() => run(responder.id, () => reviewResponder(responder.id, 'approve'))} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Approve</button>} />)}{!(data?.pendingResponders || []).length ? <Empty text="No pending responder requests." /> : null}</Panel></section></>
-  if (section === 'member-verification') return <MemberVerification data={data} query={query} setQuery={setQuery} workingId={workingId} run={run} />
+  if (section === 'member-verification') return <MemberVerification data={data} query={query} setQuery={setQuery} workingId={workingId} run={run} estateId={estateId} />
   if (section === 'alert-moderation') return <AlertModeration data={data} query={query} setQuery={setQuery} workingId={workingId} run={run} />
-  if (section === 'users') return <UsersPanel query={query} setQuery={setQuery} filteredUsers={filteredUsers} workingId={workingId} run={run} />
+  if (section === 'users') return <UsersPanel query={query} setQuery={setQuery} filteredUsers={filteredUsers} workingId={workingId} run={run} isSuperAdmin={isSuperAdmin} />
   if (section === 'responders') return <ResponderManagement data={data} query={query} setQuery={setQuery} workingId={workingId} run={run} />
   if (section === 'incidents' || section === 'map') return <Panel title={section === 'map' ? 'Incident locations and accessible list' : 'Incident reports'} icon={section === 'map' ? Map : AlertTriangle}><SearchInput value={query} onChange={setQuery} placeholder="Search incident, location, severity, or status" />{(data?.incidents || []).filter((item) => `${item.id} ${item.title} ${item.location} ${item.severity} ${item.status}`.toLowerCase().includes(query.toLowerCase())).map((incident) => <Row key={incident.id} title={incident.title || incident.type || incident.id} detail={`${incident.location || 'Location unavailable'} · ${valueDate(incident.createdAt)} · ${incident.assignedResponderEmail || 'Unassigned'}`} right={<div className="flex flex-wrap items-center justify-end gap-2"><Badge value={incident.status} /><select disabled={workingId === incident.id} value={incident.status || 'Pending'} onChange={(event) => run(incident.id, () => manageIncident(incident.id, 'status', { status: event.target.value }))} className="rounded-lg border border-slate-200 px-2 py-2 text-xs"><option>Pending</option><option>Under Review</option><option>Assigned</option><option>In Progress</option><option>Resolved</option><option>Cancelled</option></select><select disabled={workingId === incident.id} value={incident.assignedResponderId || ''} onChange={(event) => { if (event.target.value) void run(incident.id, () => manageIncident(incident.id, 'assign', { responderId: event.target.value })) }} className="rounded-lg border border-slate-200 px-2 py-2 text-xs"><option value="">Assign responder</option>{(data?.responders || []).filter((responder) => String(responder.accountStatus || '').toLowerCase() === 'active').map((responder) => <option key={responder.id} value={responder.id}>{responder.fullName || responder.email}</option>)}</select></div>} />)}{!(data?.incidents || []).length ? <Empty text="No real incident reports are available for this estate." /> : null}</Panel>
   if (section === 'announcements') return <Panel title="Published community announcements" icon={Megaphone}>{(data?.broadcasts || []).map((item) => <div key={item.id} className="flex items-start justify-between gap-4 border-b border-slate-100 py-4 last:border-b-0"><div className="min-w-0"><p className="font-bold text-slate-900">{item.title}</p><p className="mt-1 text-sm text-slate-500">{item.message}</p><p className="mt-2 text-xs text-slate-400">Published {valueDate(item.createdAt)}</p></div><div className="flex shrink-0 items-center gap-2"><Badge value={item.severity} /><button type="button" onClick={() => openEditBroadcast(item)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50">Edit</button><button type="button" disabled={workingId === `remove-${item.id}`} onClick={() => deleteBroadcast(item)} className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50">Remove</button></div></div>)}{!(data?.broadcasts || []).length ? <Empty text="No announcements have been published." /> : null}</Panel>
@@ -332,10 +343,10 @@ function PageContent({ section, data, query, setQuery, filteredUsers, workingId,
   if (section === 'audit-logs') return <Panel title="Administrator audit trail" icon={FileClock}><SearchInput value={query} onChange={setQuery} placeholder="Search actions or record IDs" />{(data?.auditLogs || []).filter((item) => `${item.action} ${item.targetId} ${item.adminEmail}`.toLowerCase().includes(query.toLowerCase())).map((item) => <Row key={item.id} title={item.action} detail={`${item.adminEmail || item.adminId} · ${item.targetId || 'No target'} · ${valueDate(item.createdAt)}`} right={<Badge value="Recorded" />} />)}{!(data?.auditLogs || []).length ? <Empty text="No audit entries are available yet." /> : null}</Panel>
   if (section === 'settings') return <AdminSettings />
   if (section === 'support') return <SupportRequests data={data} query={query} setQuery={setQuery} />
-  return <Panel title="Workspace" icon={Building2}><button type="button" onClick={() => navigate('/admin/dashboard')} className="font-bold text-blue-600">Return to overview</button></Panel>
+  return <Panel title="Workspace" icon={Building2}><button type="button" onClick={() => navigate(adminRoute('/admin/dashboard', estateId))} className="font-bold text-blue-600">Return to overview</button></Panel>
 }
 
-function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
+function UsersPanel({ query, setQuery, filteredUsers, workingId, run, isSuperAdmin }) {
   const [confirmOpenId, setConfirmOpenId] = useState('')
   const [confirmCloseId, setConfirmCloseId] = useState('')
   const [confirmRoleId, setConfirmRoleId] = useState('')
@@ -376,6 +387,15 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
     await run(user.id, () => manageUser(user.id, 'role', { role: nextRole }))
   }
 
+  const reviewLocalAdminRequest = async (user, decision) => {
+    const message = decision === 'approve'
+      ? `Approve ${user.fullName || user.email} as a Local Admin for this estate?`
+      : `Reject ${user.fullName || user.email}'s Local Admin request?`
+    if (!window.confirm(message)) return
+
+    await run(user.id, () => reviewSuperAdminApplication(user.id, decision))
+  }
+
   return (
     <Panel title="Users in assigned estate" icon={UserCog}>
       <SearchInput value={query} onChange={setQuery} placeholder="Search name, email, or role" />
@@ -397,6 +417,8 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
               const role = user.role || user.accountType || 'resident'
               const isSelf = user.id === getCurrentUser()?.uid
               const busy = workingId === user.id
+              const pendingLocalAdminRequest = user.localAdminRequestStatus === 'pending' && user.requestedRole === 'admin'
+              const cannotManageAdmin = !isSuperAdmin && normalizeAccountRole(role) === 'admin'
               return (
                 <tr key={user.id} className="group">
                   <td className="px-4 py-4">
@@ -407,7 +429,7 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
                     <select
                       aria-label={`Role for ${user.fullName || user.email || user.id}`}
                       value={role}
-                      disabled={busy || isSelf || confirmRoleId === user.id}
+                      disabled={busy || isSelf || cannotManageAdmin || pendingLocalAdminRequest || confirmRoleId === user.id}
                       onChange={(event) => {
                         setConfirmRoleId(user.id)
                         setPendingRole(event.target.value)
@@ -416,8 +438,33 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
                     >
                       <option value="resident">Resident</option>
                       <option value="responder">Responder</option>
-                      <option value="admin">Admin</option>
+                      <option value="admin" disabled={!isSuperAdmin}>Admin</option>
                     </select>
+                    {pendingLocalAdminRequest ? (
+                      <div className="mt-2 max-w-64 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">
+                        <p className="font-bold">Local Admin request pending</p>
+                        {isSuperAdmin ? <div className="mt-2 flex flex-wrap gap-2">
+                          {user.emailVerified === true && String(user.accountStatus || '').toLowerCase() === 'active' ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => reviewLocalAdminRequest(user, 'approve')}
+                              className="rounded-md bg-emerald-600 px-2.5 py-1.5 font-bold text-white disabled:opacity-50"
+                            >
+                              Approve
+                            </button>
+                          ) : <p className="self-center">Email verification is required before approval.</p>}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => reviewLocalAdminRequest(user, 'reject')}
+                            className="rounded-md border border-red-200 bg-white px-2.5 py-1.5 font-bold text-red-700 disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </div> : <p className="mt-2">Awaiting superadmin review.</p>}
+                      </div>
+                    ) : null}
                     {confirmRoleId === user.id && (
                       <div className="mt-2 flex gap-2">
                         <button
@@ -448,7 +495,7 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
                     {deactivated ? (
                       <button
                         type="button"
-                        disabled={busy || isSelf || confirmOpenId === user.id}
+                        disabled={busy || isSelf || cannotManageAdmin || confirmOpenId === user.id}
                         onClick={() => setConfirmOpenId(user.id)}
                         className={`font-bold disabled:opacity-50 text-emerald-700 ${busy ? 'cursor-not-allowed' : ''}`}
                       >
@@ -457,7 +504,7 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
                     ) : suspended ? (
                       <button
                         type="button"
-                        disabled={busy || isSelf || confirmOpenId === user.id}
+                        disabled={busy || isSelf || cannotManageAdmin || confirmOpenId === user.id}
                         onClick={() => setConfirmOpenId(user.id)}
                         className={`font-bold disabled:opacity-50 text-emerald-700 ${busy ? 'cursor-not-allowed' : ''}`}
                       >
@@ -466,7 +513,7 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
                     ) : (
                       <button
                         type="button"
-                        disabled={busy || isSelf || confirmCloseId === user.id}
+                        disabled={busy || isSelf || cannotManageAdmin || confirmCloseId === user.id}
                         onClick={() => setConfirmCloseId(user.id)}
                         className={`font-bold disabled:opacity-50 text-red-600 ${busy ? 'cursor-not-allowed' : ''}`}
                       >
@@ -478,7 +525,7 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
                         <button
                           type="button"
                           onClick={() => openAccount({ ...user, id: user.id })}
-                          disabled={busy || isSelf}
+                          disabled={busy || isSelf || cannotManageAdmin}
                           className="flex-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50 hover:bg-emerald-700"
                         >
                           Confirm open
@@ -497,7 +544,7 @@ function UsersPanel({ query, setQuery, filteredUsers, workingId, run }) {
                         <button
                           type="button"
                           onClick={() => closeAccount({ ...user, id: user.id })}
-                          disabled={busy || isSelf}
+                          disabled={busy || isSelf || cannotManageAdmin}
                           className="flex-1 rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50 hover:bg-red-700"
                         >
                           Confirm close
@@ -914,7 +961,7 @@ function ResponderManagement({ data, query, setQuery, workingId, run }) {
   )
 }
 
-function MemberVerification({ data, query, setQuery, workingId, run }) {
+function MemberVerification({ data, query, setQuery, workingId, run, estateId }) {
   const [searchParams] = useSearchParams()
   const requestedStatus = searchParams.get('status')
   const initialStatus = ['Pending', 'Approved', 'Rejected'].includes(requestedStatus) ? requestedStatus : 'All'
@@ -975,16 +1022,16 @@ function MemberVerification({ data, query, setQuery, workingId, run }) {
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Link to="/admin/member-verification" className="block rounded-2xl transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+        <Link to={adminRoute('/admin/member-verification', estateId)} className="block rounded-2xl transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
           <Card title="Total requests" value={counts.total} detail="View all resident verification records" icon={ClipboardCheck} />
         </Link>
-        <Link to="/admin/member-verification?status=Pending" className="block rounded-2xl transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+        <Link to={adminRoute('/admin/member-verification?status=Pending', estateId)} className="block rounded-2xl transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
           <Card title="Pending review" value={counts.pending} detail="View requests awaiting approval" icon={FileClock} tone="text-amber-600" />
         </Link>
-        <Link to="/admin/member-verification?status=Approved" className="block rounded-2xl transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+        <Link to={adminRoute('/admin/member-verification?status=Approved', estateId)} className="block rounded-2xl transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
           <Card title="Approved members" value={counts.approved} detail="View approved member records" icon={Check} tone="text-emerald-600" />
         </Link>
-        <Link to="/admin/member-verification?status=Rejected" className="block rounded-2xl transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+        <Link to={adminRoute('/admin/member-verification?status=Rejected', estateId)} className="block rounded-2xl transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
           <Card title="Rejected requests" value={counts.rejected} detail="View rejected requests" icon={AlertTriangle} tone="text-red-600" />
         </Link>
       </div>

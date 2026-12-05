@@ -46,6 +46,7 @@ const ResponderReportEmergency = lazy(() => import('./pages/responder/ResponderR
 const ResponderIncidentDetails = lazy(() => import('./pages/responder/IncidentDetails'))
 const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'))
 const AdminWorkspace = lazy(() => import('./pages/admin/AdminWorkspace'))
+const SuperAdminDashboard = lazy(() => import('./pages/superadmin/SuperAdminDashboard'))
 const AlertDetails = lazy(() => import('./pages/alerts/AlertDetails'))
 const Broadcast = lazy(() => import('./pages/shared/Broadcast'))
 
@@ -161,6 +162,7 @@ function AppRoutes() {
             <Route path="/admin/audit-logs" element={<AdminWorkspace section="audit-logs" />} />
             <Route path="/admin/support" element={<AdminWorkspace section="support" />} />
             <Route path="/admin/settings" element={<AdminWorkspace section="settings" />} />
+            <Route path="/superadmin/dashboard" element={<SuperAdminDashboard />} />
           </Route>
         </Routes>
       </Suspense>

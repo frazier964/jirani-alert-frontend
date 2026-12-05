@@ -24,7 +24,7 @@ import {
 import { getCurrentUser, logout } from '../../lib/auth'
 import { createBroadcast, getAdminDashboard, moderateAlert, reviewResident } from '../../lib/adminApi'
 import LogoutConfirmModal from '../../components/LogoutConfirmModal'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 
 const sidebarItems = [
   ['Overview', LayoutDashboard, '/admin/dashboard'],
@@ -39,6 +39,14 @@ const sidebarItems = [
   ['Audit logs', FileClock, '/admin/audit-logs'],
   ['Settings', Settings, '/admin/settings'],
 ]
+
+function adminRoute(path, estateId) {
+  if (!estateId) return path
+  const [pathname, search = ''] = path.split('?')
+  const params = new URLSearchParams(search)
+  params.set('estateId', estateId)
+  return `${pathname}?${params.toString()}`
+}
 
 const demoDashboard = {
   stats: { pendingResidents: 8, activeAlerts: 6, verifiedResidents: 120 },
@@ -73,6 +81,8 @@ function StatCard({ label, value, icon: Icon, tone }) {
 
 export default function AdminDashboard() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const estateId = searchParams.get('estateId')
   const [dashboard, setDashboard] = useState(null)
   const activeTab = 'verification'
   const [search, setSearch] = useState('')
@@ -194,7 +204,7 @@ export default function AdminDashboard() {
               {sidebarItems.map(([label, Icon, path], index) => (
                 <Link
                   key={label}
-                  to={path}
+                  to={adminRoute(path, estateId)}
                   onClick={() => setMobileNavOpen(false)}
                   className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold transition ${index === 0 ? 'bg-white text-slate-900 shadow-sm' : 'hover:bg-white/10 hover:text-white'}`}
                 >
@@ -204,7 +214,7 @@ export default function AdminDashboard() {
               ))}
             </nav>
             <p className="mt-9 px-3 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-500">System</p>
-            <Link to="/admin/announcements" className="mt-3 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold transition hover:bg-white/10 hover:text-white">
+            <Link to={adminRoute('/admin/announcements', estateId)} className="mt-3 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold transition hover:bg-white/10 hover:text-white">
               <Megaphone className="h-[18px] w-[18px] text-slate-500" /> Broadcast center
             </Link>
           </div>
@@ -266,9 +276,9 @@ export default function AdminDashboard() {
 
         <section className="mt-8 rounded-3xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-wrap gap-2 border-b border-slate-200 p-3">
-            <button type="button" onClick={() => navigate('/admin/member-verification')} className={`rounded-xl px-4 py-2.5 text-sm font-bold transition ${activeTab === 'verification' ? 'bg-[#102a43] text-white' : 'text-slate-600 hover:bg-slate-100'}`}>Member verification</button>
-            <button type="button" onClick={() => navigate('/admin/alert-moderation')} className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-slate-100">Alert moderation</button>
-            <button type="button" onClick={() => navigate('/admin/users')} className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-slate-100">Resident directory</button>
+            <button type="button" onClick={() => navigate(adminRoute('/admin/member-verification', estateId))} className={`rounded-xl px-4 py-2.5 text-sm font-bold transition ${activeTab === 'verification' ? 'bg-[#102a43] text-white' : 'text-slate-600 hover:bg-slate-100'}`}>Member verification</button>
+            <button type="button" onClick={() => navigate(adminRoute('/admin/alert-moderation', estateId))} className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-slate-100">Alert moderation</button>
+            <button type="button" onClick={() => navigate(adminRoute('/admin/users', estateId))} className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-slate-100">Resident directory</button>
           </div>
 
           {activeTab === 'verification' && (
@@ -325,8 +335,8 @@ export default function AdminDashboard() {
               <button type="button" onClick={() => setMobileNavOpen(false)} aria-label="Close admin navigation" className="rounded-lg p-2 text-slate-300 transition hover:bg-white/10"><X className="h-5 w-5" /></button>
             </div>
             <nav className="space-y-1 overflow-y-auto px-4 py-6">
-              {sidebarItems.map(([label, Icon, path], index) => <Link key={label} to={path} onClick={() => setMobileNavOpen(false)} className={`flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-semibold transition hover:-translate-y-0.5 hover:bg-white/10 hover:text-white ${index === 0 ? 'bg-white text-slate-900 shadow-sm' : ''}`}><Icon className={`h-[18px] w-[18px] ${index === 0 ? 'text-[#2563eb]' : 'text-slate-500'}`} />{label}</Link>)}
-              <Link to="/admin/announcements" onClick={() => setMobileNavOpen(false)} className="mt-4 flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-semibold transition hover:bg-white/10 hover:text-white"><Megaphone className="h-[18px] w-[18px] text-slate-500" />Broadcast center</Link>
+              {sidebarItems.map(([label, Icon, path], index) => <Link key={label} to={adminRoute(path, estateId)} onClick={() => setMobileNavOpen(false)} className={`flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-semibold transition hover:-translate-y-0.5 hover:bg-white/10 hover:text-white ${index === 0 ? 'bg-white text-slate-900 shadow-sm' : ''}`}><Icon className={`h-[18px] w-[18px] ${index === 0 ? 'text-[#2563eb]' : 'text-slate-500'}`} />{label}</Link>)}
+              <Link to={adminRoute('/admin/announcements', estateId)} onClick={() => setMobileNavOpen(false)} className="mt-4 flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-semibold transition hover:bg-white/10 hover:text-white"><Megaphone className="h-[18px] w-[18px] text-slate-500" />Broadcast center</Link>
             </nav>
           </aside>
         </div> : null}

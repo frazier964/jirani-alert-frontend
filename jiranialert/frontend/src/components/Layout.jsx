@@ -31,7 +31,8 @@ export default function Layout() {
   const isResident = location.pathname.startsWith('/resident')
   const isResponder = location.pathname.startsWith('/responder')
   const isAdmin = location.pathname.startsWith('/admin')
-  const isProtectedRoute = ['/resident', '/responder', '/admin'].some((prefix) =>
+  const isSuperAdmin = location.pathname.startsWith('/superadmin')
+  const isProtectedRoute = ['/resident', '/responder', '/admin', '/superadmin'].some((prefix) =>
     location.pathname.startsWith(prefix),
   )
   const [authCheckedPath, setAuthCheckedPath] = useState('')
@@ -100,6 +101,21 @@ export default function Layout() {
         return
       }
 
+      if (role === 'superadmin' && !isSuperAdmin && !isAdmin) {
+        navigate('/superadmin/dashboard', { replace: true })
+        return
+      }
+
+      if (role === 'superadmin' && isAdmin && !new URLSearchParams(location.search).get('estateId')) {
+        navigate('/superadmin/dashboard', { replace: true })
+        return
+      }
+
+      if (isSuperAdmin && role !== 'superadmin') {
+        navigate(role === 'admin' ? '/admin/dashboard' : `/${role}/dashboard`, { replace: true })
+        return
+      }
+
       if (role === 'responder' && !isResponder) {
         navigate('/responder/dashboard', { replace: true })
         return
@@ -134,7 +150,7 @@ export default function Layout() {
       unsubscribeProd?.()
       window.removeEventListener('jiranialert_profile_updated', handleProfileUpdate)
     }
-  }, [isProtectedRoute, isResident, isResponder, isAdmin, location.pathname, navigate])
+  }, [isProtectedRoute, isResident, isResponder, isAdmin, isSuperAdmin, location.pathname, location.search, navigate])
 
   const authChecked = !isProtectedRoute || authCheckedPath === location.pathname
 

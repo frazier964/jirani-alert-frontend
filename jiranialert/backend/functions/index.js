@@ -75,7 +75,7 @@ const allowedOrigins = new Set([
 ])
 const defaultFrontendAppUrl = 'https://jirani-alert-frontend.vercel.app'
 
-const allowedRoles = new Set(['resident', 'responder', 'admin'])
+const allowedRoles = new Set(['resident', 'responder', 'admin', 'superadmin'])
 let mailTransporter = null
 
 function normalizeEnvValue(value) {
@@ -726,11 +726,46 @@ async function resolveRequestUserRole(user) {
   return normalizeRole(profile.role) || normalizeRole(profile.accountType) || normalizeRole(user.role) || 'resident'
 }
 
+async function requireSuperAdminUser(req) {
+  const user = await requireUser(req)
+  const profileSnap = await db.collection('profiles').doc(user.uid).get()
+  const profile = profileSnap.exists ? profileSnap.data() || {} : {}
+  const role = normalizeRole(profile.role) || normalizeRole(profile.accountType) || normalizeRole(user.role)
+  const singletonSnap = await db.collection('systemConfig').doc('superadmin').get()
+  const singleton = singletonSnap.exists ? singletonSnap.data() || {} : {}
+  const email = String(profile.email || user.email || '').trim().toLowerCase()
+  if (role !== 'superadmin' || singleton.uid !== user.uid || singleton.email !== email) {
+    const error = new Error('Superadmin access is required')
+    error.status = 403
+    throw error
+  }
+
+  if (['suspended', 'deactivated', 'rejected'].includes(String(profile.accountStatus || '').toLowerCase())) {
+    const error = new Error('This superadmin account is closed')
+    error.status = 403
+    throw error
+  }
+
+  return { ...user, role, profile, isSuperAdmin: true }
+}
+
 async function requireLocalAdminUser(req) {
   const user = await requireUser(req)
   const profileSnap = await db.collection('profiles').doc(user.uid).get()
   const profile = profileSnap.exists ? profileSnap.data() || {} : {}
   const role = normalizeRole(profile.role) || normalizeRole(profile.accountType) || normalizeRole(user.role)
+
+  if (role === 'superadmin') {
+    const superAdmin = await requireSuperAdminUser(req)
+    const requestedEstateId = String(req.query?.estateId || req.body?.estateId || '').trim().slice(0, 120)
+    if (!requestedEstateId) {
+      const error = new Error('Select an estate to open its administrator workspace')
+      error.status = 400
+      throw error
+    }
+    return { ...superAdmin, estateId: requestedEstateId }
+  }
+
   if (role !== 'admin') {
     const error = new Error('Local admin access is required')
     error.status = 403
@@ -750,7 +785,7 @@ async function requireLocalAdminUser(req) {
     throw error
   }
 
-  return { ...user, role, estateId, profile }
+  return { ...user, role, estateId, profile, isSuperAdmin: false }
 }
 
 async function writeLocalAdminAudit({ admin, action, targetId = null, metadata = {} }) {
@@ -1062,6 +1097,19 @@ exports.getLocalAdminDashboard = onRequest({ region: 'us-central1' }, async (req
       }
     })
 
+    if (adminUser.isSuperAdmin) {
+      await writeLocalAdminAudit({
+        admin: adminUser,
+        action: 'superadmin_estate_workspace_viewed',
+        metadata: {
+          estateId: adminUser.estateId,
+          userCount: profiles.length,
+          incidentCount: incidents.length,
+          alertCount: alerts.length,
+        },
+      })
+    }
+
     res.json({
       estateId: adminUser.estateId,
       jurisdictionName: adminUser.profile.jurisdictionName || adminUser.profile.estateName || adminUser.estateId,
@@ -1093,6 +1141,143 @@ exports.getLocalAdminDashboard = onRequest({ region: 'us-central1' }, async (req
       auditLogs,
       supportRequests,
     })
+  } catch (error) {
+    sendError(res, error)
+  }
+})
+
+exports.getSuperAdminDashboard = onRequest({ region: 'us-central1' }, async (req, res) => {
+  setCors(req, res)
+  if (handleOptions(req, res)) return
+
+  try {
+    requireMethod(req, 'GET')
+    const superAdmin = await requireSuperAdminUser(req)
+    const profileSnapshot = await db.collection('profiles').get()
+    const users = profileSnapshot.docs.map((profileDoc) => {
+      const profile = { ...(profileDoc.data() || {}) }
+      for (const field of [
+        'fcmToken',
+        'fcmTokens',
+        'notificationTokens',
+        'pushToken',
+        'pushTokens',
+        'deviceToken',
+        'deviceTokens',
+        'password',
+        'passwordHash',
+        'idToken',
+        'refreshToken',
+        'accessToken',
+        'apiKey',
+        'privateKey',
+      ]) {
+        delete profile[field]
+      }
+      return { ...profile, id: profileDoc.id }
+    })
+    const estatesById = new Map()
+    users.forEach((profile) => {
+      const estateId = String(profile.estateId || profile.assignedEstateId || '').trim()
+      if (!estateId) return
+      const estate = estatesById.get(estateId) || {
+        id: estateId,
+        name: profile.jurisdictionName || profile.estateName || estateId,
+        userCount: 0,
+      }
+      estate.userCount += 1
+      estatesById.set(estateId, estate)
+    })
+    const localAdminRequests = users.filter((profile) =>
+      profile.requestedRole === 'admin' && profile.localAdminRequestStatus === 'pending')
+
+    await writeLocalAdminAudit({
+      admin: { ...superAdmin, estateId: null },
+      action: 'superadmin_user_directory_viewed',
+      metadata: { userCount: users.length },
+    })
+    res.json({
+      superadmin: { uid: superAdmin.uid, email: superAdmin.email },
+      stats: {
+        users: users.length,
+        estates: estatesById.size,
+        localAdmins: users.filter((profile) => normalizeRole(profile.role) === 'admin').length,
+        pendingLocalAdminRequests: localAdminRequests.length,
+      },
+      users,
+      estates: [...estatesById.values()].sort((left, right) => left.name.localeCompare(right.name)),
+      localAdminRequests,
+    })
+  } catch (error) {
+    sendError(res, error)
+  }
+})
+
+exports.reviewSuperAdminApplication = onRequest({ region: 'us-central1' }, async (req, res) => {
+  setCors(req, res)
+  if (handleOptions(req, res)) return
+
+  try {
+    requireMethod(req, 'POST')
+    const superAdmin = await requireSuperAdminUser(req)
+    const userId = requiredString(req.body?.userId, 'userId')
+    const decision = requiredString(req.body?.decision, 'decision').toLowerCase()
+    if (!['approve', 'reject'].includes(decision)) {
+      const error = new Error('Decision must be approve or reject')
+      error.status = 400
+      throw error
+    }
+
+    const profileRef = db.collection('profiles').doc(userId)
+    const profileSnap = await profileRef.get()
+    const applicant = profileSnap.exists ? profileSnap.data() || {} : null
+    if (!applicant || applicant.requestedRole !== 'admin' || applicant.localAdminRequestStatus !== 'pending') {
+      const error = new Error('This Local Admin request is no longer pending')
+      error.status = 409
+      throw error
+    }
+
+    const now = serverTimestampValue()
+    const updates = {
+      localAdminRequestStatus: decision === 'approve' ? 'approved' : 'rejected',
+      requestedRole: null,
+      localAdminReviewedBy: superAdmin.uid,
+      localAdminReviewedAt: now,
+      updatedAt: now,
+    }
+    if (decision === 'approve') {
+      if (applicant.emailVerified !== true || String(applicant.accountStatus || '').toLowerCase() !== 'active') {
+        const error = new Error('The applicant must verify their email before Local Admin approval')
+        error.status = 400
+        throw error
+      }
+      const estateId = String(applicant.estateId || applicant.assignedEstateId || '').trim()
+      if (!estateId) {
+        const error = new Error('The applicant must have an assigned estate')
+        error.status = 400
+        throw error
+      }
+      await admin.auth().setCustomUserClaims(userId, { role: 'admin', estateId })
+      updates.role = 'admin'
+      updates.accountType = 'admin'
+      updates.accountStatus = 'active'
+      if (applicant.email) {
+        const email = String(applicant.email).trim().toLowerCase()
+        await db.collection('accountRoles').doc(email).set(
+          { uid: userId, email, role: 'admin', updatedAt: now },
+          { merge: true },
+        )
+      }
+    }
+
+    await profileRef.set(updates, { merge: true })
+    await writeLocalAdminAudit({
+      admin: { ...superAdmin, estateId: applicant.estateId || null },
+      action: `local_admin_request_${decision}`,
+      targetId: userId,
+      metadata: { applicantEmail: applicant.email || null, estateId: applicant.estateId || null },
+    })
+    res.json({ ok: true, decision, userId })
   } catch (error) {
     sendError(res, error)
   }
@@ -1412,6 +1597,11 @@ exports.manageLocalUser = onRequest({ region: 'us-central1' }, async (req, res) 
       error.status = 404
       throw error
     }
+    if (normalizeRole(target.role || target.accountType) === 'admin' && !adminUser.isSuperAdmin) {
+      const error = new Error('Only the superadmin can manage administrator accounts')
+      error.status = 403
+      throw error
+    }
     if (userId === adminUser.uid && ['suspend', 'deactivate', 'role'].includes(action)) {
       const error = new Error('You cannot disable or change your own administrator account')
       error.status = 400
@@ -1433,6 +1623,34 @@ exports.manageLocalUser = onRequest({ region: 'us-central1' }, async (req, res) 
         error.status = 400
         throw error
       }
+      const hasPendingLocalAdminRequest = target.localAdminRequestStatus === 'pending' && target.requestedRole === 'admin'
+      if (hasPendingLocalAdminRequest) {
+        if (!adminUser.isSuperAdmin) {
+          const error = new Error('Only the superadmin can approve Local Admin requests')
+          error.status = 403
+          throw error
+        }
+        if (nextRole !== 'admin') {
+          const error = new Error('Pending Local Admin requests must be approved or rejected')
+          error.status = 400
+          throw error
+        }
+        if (target.emailVerified !== true || String(target.accountStatus || '').toLowerCase() !== 'active') {
+          const error = new Error('The applicant must verify their email before Local Admin approval')
+          error.status = 400
+          throw error
+        }
+        updates.localAdminRequestStatus = 'approved'
+        updates.requestedRole = null
+        updates.localAdminReviewedBy = adminUser.uid
+        updates.localAdminReviewedAt = now
+        updates.accountStatus = 'active'
+      }
+      if (nextRole === 'superadmin' || (nextRole === 'admin' && !hasPendingLocalAdminRequest)) {
+        const error = new Error('Administrator access can only be granted by approving a pending Local Admin request')
+        error.status = 403
+        throw error
+      }
       if (normalizeRole(target.role) === 'admin' && nextRole !== 'admin') {
         const activeAdmins = await db.collection('profiles').where('estateId', '==', adminUser.estateId).get()
         if (activeAdmins.docs.filter((item) => item.id !== userId && normalizeRole(item.data()?.role || item.data()?.accountType) === 'admin' && !['suspended', 'deactivated'].includes(String(item.data()?.accountStatus || '').toLowerCase())).length === 0) {
@@ -1448,8 +1666,29 @@ exports.manageLocalUser = onRequest({ region: 'us-central1' }, async (req, res) 
         updates.accountStatus = 'pending_verification'
       }
       await admin.auth().setCustomUserClaims(userId, { role: nextRole, estateId: adminUser.estateId })
+    } else if (action === 'review_local_admin') {
+      if (!adminUser.isSuperAdmin) {
+        const error = new Error('Only the superadmin can review Local Admin requests')
+        error.status = 403
+        throw error
+      }
+      const hasPendingLocalAdminRequest = target.localAdminRequestStatus === 'pending' && target.requestedRole === 'admin'
+      if (!hasPendingLocalAdminRequest) {
+        const error = new Error('This Local Admin request is no longer pending')
+        error.status = 409
+        throw error
+      }
+      if (String(req.body?.decision || '').toLowerCase() !== 'reject') {
+        const error = new Error('Decision must be reject')
+        error.status = 400
+        throw error
+      }
+      updates.localAdminRequestStatus = 'rejected'
+      updates.requestedRole = null
+      updates.localAdminReviewedBy = adminUser.uid
+      updates.localAdminReviewedAt = now
     } else {
-      const error = new Error('Action must be suspend, reactivate, or role')
+      const error = new Error('Action must be suspend, reactivate, role, or review_local_admin')
       error.status = 400
       throw error
     }
@@ -1470,7 +1709,11 @@ exports.manageLocalUser = onRequest({ region: 'us-central1' }, async (req, res) 
       targetId: userId,
       metadata: {
         before: { role: target.role || null, accountStatus: target.accountStatus || null },
-        after: { role: updates.role || target.role || null, accountStatus: updates.accountStatus || target.accountStatus || null },
+        after: {
+          role: updates.role || target.role || null,
+          accountStatus: updates.accountStatus || target.accountStatus || null,
+          localAdminRequestStatus: updates.localAdminRequestStatus || target.localAdminRequestStatus || null,
+        },
       },
     })
     res.json({ ok: true, user: { id: userId, ...target, ...updates } })
@@ -1724,6 +1967,12 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
       error.status = 400
       throw error
     }
+    const localAdminRequest = body.localAdminRequest === true
+    if (localAdminRequest && requestedRole !== 'resident') {
+      const error = new Error('Local Admin applications must start with resident access')
+      error.status = 400
+      throw error
+    }
     const role = requestedRole
     const estateId = typeof body.estateId === 'string' ? body.estateId.trim().slice(0, 120) : ''
     if (!estateId) {
@@ -1769,6 +2018,11 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
           ...(estateName ? { estateName, jurisdictionName: estateName } : {}),
           ...(houseNumber ? { houseNumber } : {}),
           ...(responderCategory ? { responderCategory, responderCategories: [responderCategory] } : {}),
+          ...(localAdminRequest ? {
+            requestedRole: 'admin',
+            localAdminRequestStatus: 'pending',
+            localAdminRequestedAt: now,
+          } : {}),
           ...(role === 'responder' ? { verificationStatus: 'pending' } : {}),
           accountStatus: emailVerified ? 'active' : 'pending_verification',
           emailVerified,
@@ -1787,9 +2041,11 @@ exports.createUserProfile = onRequest({ region: 'us-central1' }, async (req, res
       transaction.set(notificationRef, {
         recipientId: user.uid,
         title: 'Account created',
-        message: role === 'responder'
-          ? 'Your responder profile is awaiting administrator verification.'
-          : 'Your Jirani Alert account is active and ready to use.',
+        message: localAdminRequest
+          ? 'Your account has resident access while your Local Admin request is awaiting administrator approval.'
+          : role === 'responder'
+            ? 'Your responder profile is awaiting administrator verification.'
+            : 'Your Jirani Alert account is active and ready to use.',
         read: false,
         createdAt: now,
       })

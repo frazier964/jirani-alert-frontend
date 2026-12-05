@@ -15,7 +15,7 @@ const ROLE_CACHE_KEY = 'jiranialert_role_cache'
 const ACCOUNT_PREFERENCES_KEY = 'jiranialert_account_preferences'
 const PROFILE_UPDATE_QUEUE_KEY = 'jiranialert_profile_update_queue'
 const BACKEND_URL = getFunctionsBaseUrl()
-const VALID_ACCOUNT_ROLES = new Set(['resident', 'responder', 'admin'])
+const VALID_ACCOUNT_ROLES = new Set(['resident', 'responder', 'admin', 'superadmin'])
 let backendAvailabilityPromise = null
 
 function getEmailRoleId(email) {
@@ -125,7 +125,7 @@ async function saveRoleIndexForUser({ user, role, displayName = '', firstName = 
   )
 }
 
-async function saveProfileForUser({ user, role, displayName = '', firstName = '', lastName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', responderCategory = '', accountStatus = 'pending_verification', verificationStatus = '' }) {
+async function saveProfileForUser({ user, role, displayName = '', firstName = '', lastName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', responderCategory = '', accountStatus = 'pending_verification', verificationStatus = '', localAdminRequest = false }) {
   const normalizedRole = normalizeAccountRole(role) || 'resident'
   const normalizedEmail = getEmailRoleId(user?.email)
   if (!firestore || !user?.uid) return null
@@ -154,6 +154,11 @@ async function saveProfileForUser({ user, role, displayName = '', firstName = ''
     ...(houseNumber ? { houseNumber: String(houseNumber).trim() } : {}),
     ...(responderCategory ? { responderCategory: String(responderCategory).trim(), responderCategories: [String(responderCategory).trim()] } : {}),
     ...(resolvedVerificationStatus ? { verificationStatus: resolvedVerificationStatus } : {}),
+    ...(localAdminRequest ? {
+      requestedRole: 'admin',
+      localAdminRequestStatus: 'pending',
+      localAdminRequestedAt: serverTimestamp(),
+    } : {}),
     accountStatus,
     emailVerified: Boolean(user.emailVerified),
     authProvider: 'password',
@@ -391,9 +396,11 @@ export function getCurrentUser() {
 export async function registerUser({ email, password, role = 'resident', firstName = '', lastName = '', displayName = '', fullName = '', estateId = '', estateName = '', houseNumber = '', responderCategory = '' }) {
   if (!auth) throw new Error('Firebase not configured')
   const usingEmulators = await waitForFirebaseReady()
-  if (!['resident', 'responder'].includes(role)) {
-    throw new Error('Only resident and responder accounts can be created through signup.')
+  if (!['resident', 'responder', 'local_admin'].includes(role)) {
+    throw new Error('Select a valid account type.')
   }
+  const localAdminRequest = role === 'local_admin'
+  const assignedRole = localAdminRequest ? 'resident' : role
   const normalizedEmail = String(email || '').trim().toLowerCase()
   const normalizedPassword = String(password || '')
   const resolvedFirstName = String(firstName || displayName || '').trim()
@@ -460,7 +467,8 @@ export async function registerUser({ email, password, role = 'resident', firstNa
           estateName,
           houseNumber,
           responderCategory,
-          role,
+          role: assignedRole,
+          localAdminRequest,
           ...(estateId ? { estateId } : {}),
           ...(estateName ? { estateName } : {}),
           ...(houseNumber ? { houseNumber } : {}),
@@ -493,7 +501,7 @@ export async function registerUser({ email, password, role = 'resident', firstNa
   if (firestore) {
     const fallbackProfile = await saveProfileForUser({
       user,
-      role,
+      role: assignedRole,
       displayName: resolvedDisplayName,
       firstName: resolvedFirstName,
       lastName: resolvedLastName,
@@ -502,7 +510,8 @@ export async function registerUser({ email, password, role = 'resident', firstNa
       estateName,
       houseNumber,
       accountStatus: user.emailVerified ? 'active' : 'pending_verification',
-      verificationStatus: role === 'responder' ? 'pending' : '',
+      verificationStatus: assignedRole === 'responder' ? 'pending' : '',
+      localAdminRequest,
     })
     if (!savedProfile && fallbackProfile) {
       savedProfile = fallbackProfile
@@ -519,9 +528,21 @@ export async function registerUser({ email, password, role = 'resident', firstNa
 
   const profile = savedProfile
     ? { id: user.uid, email: user.email, ...(savedProfile || {}) }
-    : { id: user.uid, uid: user.uid, email: user.email, displayName: resolvedDisplayName, firstName: resolvedFirstName, lastName: resolvedLastName, fullName: resolvedFullName, role, profileImageUrl: '', accountStatus: 'pending_verification' }
+    : {
+      id: user.uid,
+      uid: user.uid,
+      email: user.email,
+      displayName: resolvedDisplayName,
+      firstName: resolvedFirstName,
+      lastName: resolvedLastName,
+      fullName: resolvedFullName,
+      role: assignedRole,
+      ...(localAdminRequest ? { requestedRole: 'admin', localAdminRequestStatus: 'pending' } : {}),
+      profileImageUrl: '',
+      accountStatus: 'pending_verification',
+    }
 
-  setCachedRoleForEmail(user.email, profile.role || role)
+  setCachedRoleForEmail(user.email, profile.role || assignedRole)
 
   setCurrentUserLocal(profile)
   cacheAccountPreferences(profile)

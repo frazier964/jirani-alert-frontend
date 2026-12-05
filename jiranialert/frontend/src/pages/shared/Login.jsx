@@ -128,6 +128,7 @@ export default function Login() {
       }
       if (role === 'resident') navigate('/resident/dashboard')
       else if (role === 'responder') navigate('/responder/dashboard')
+      else if (role === 'superadmin') navigate('/superadmin/dashboard')
       else navigate('/admin/dashboard')
     } catch (err) {
       const message = String(err.message || err || 'Unable to sign in. Please try again.')

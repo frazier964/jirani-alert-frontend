@@ -7,6 +7,7 @@ import { registerUser, resendVerificationEmail } from '../../lib/auth'
 const accountTypes = [
   { value: 'resident', label: 'Resident / Community Member' },
   { value: 'responder', label: 'Emergency Responder' },
+  { value: 'local_admin', label: 'Local Admin (approval required)' },
 ]
 
 export default function SignUp() {
@@ -55,7 +56,7 @@ export default function SignUp() {
     
     if (!formData.password) newErrors.password = 'Password is required'
     else if (formData.password.length < 8) newErrors.password = 'Min 8 characters'
-    if (!['resident', 'responder'].includes(formData.role)) newErrors.role = 'Select a valid account type'
+    if (!['resident', 'responder', 'local_admin'].includes(formData.role)) newErrors.role = 'Select a valid account type'
     
     if (!formData.confirmPassword) newErrors.confirmPassword = 'Confirm password'
     else if (formData.password !== formData.confirmPassword) newErrors.confirmPassword = 'Passwords do not match'
@@ -93,7 +94,9 @@ export default function SignUp() {
         ? `A verification email was sent to ${formData.email}. Check your inbox and spam folder.`
         : `We could not send a verification email: ${verificationInfo.reason}.`
 
-      setSuccessMessage(`Account created successfully. ${verifyText}`)
+      setSuccessMessage(formData.role === 'local_admin'
+        ? `Local Admin request submitted. ${verifyText} An existing administrator must approve your request.`
+        : `Account created successfully. ${verifyText}`)
       setEmailStatus({
         sent: verificationInfo.sent,
         verificationEmail: verificationInfo,
@@ -449,7 +452,11 @@ export default function SignUp() {
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                   >
-                    <p className="text-sm text-slate-600 mb-3">You have been invited to Jirani Alert. Verify your email using the link we sent, then sign in to access your assigned account type.</p>
+                    <p className="text-sm text-slate-600 mb-3">
+                      {createdProfile.role === 'local_admin'
+                        ? 'Your account will have resident access until an existing administrator approves your Local Admin request. Verify your email, then sign in.'
+                        : 'You have been invited to Jirani Alert. Verify your email using the link we sent, then sign in to access your assigned account type.'}
+                    </p>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="rounded-2xl bg-slate-50 p-3">
                         <p className="text-xs uppercase tracking-[0.24em] text-slate-500">First name</p>
