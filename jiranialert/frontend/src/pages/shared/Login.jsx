@@ -168,11 +168,15 @@ export default function Login() {
 
   const getFriendlyLoginError = (value) => {
     const message = String(value || '').toLowerCase()
+    if (message.includes('auth/too-many-requests')) {
+      return 'Too many sign-in attempts. Wait a while before trying again, or reset your password if you are unsure it is correct.'
+    }
+    if (message.includes('auth/invalid-credential') || message.includes('auth/invalid-login-credentials')) {
+      return 'Firebase could not authenticate this account in the selected project. Confirm the email is listed in the production Firebase Authentication users, then reset its password if needed. Accounts created only in the local emulator are separate.'
+    }
     if (
-      message.includes('auth/invalid-credential') ||
       message.includes('auth/wrong-password') ||
-      message.includes('auth/user-not-found') ||
-      message.includes('auth/invalid-login-credentials')
+      message.includes('auth/user-not-found')
     ) {
       if (isEmulatorAuthActive() && message.includes('auth/user-not-found')) {
         return 'This account does not exist in local Firebase Auth. Create a local admin account with the emulator setup command, then sign in again.'

@@ -584,13 +584,14 @@ export async function loginUser({ email, password }) {
   let authError = null
   let authSource = 'production'
 
-  // Local Functions and Auth emulators must use the same project's token.
-  const authProviders = isEmulatorAuthActive() ? [auth] : [prodAuth, auth]
-  for (const authProvider of authProviders.filter(Boolean)) {
+  // The primary and named production apps use the same Firebase project.
+  // Attempt only the provider for the selected environment to avoid duplicate
+  // credential checks and unnecessary Firebase throttling.
+  const authProvider = isEmulatorAuthActive() ? auth : (prodAuth || auth)
+  if (authProvider) {
     try {
       cred = await signInWithEmailAndPassword(authProvider, normalizedEmail, normalizedPassword)
-      authSource = authProvider === prodAuth ? 'production' : 'emulator'
-      break
+      authSource = isEmulatorAuthActive() ? 'emulator' : 'production'
     } catch (e) {
       authError = e
     }
@@ -615,37 +616,6 @@ export async function loginUser({ email, password }) {
   }
   let user = cred.user
   await refreshEmailVerificationState(user)
-
-  if (!user.emailVerified && authSource === 'production' && auth) {
-    try {
-      const emulatorCred = await signInWithEmailAndPassword(auth, normalizedEmail, normalizedPassword)
-      const emulatorUser = emulatorCred.user
-      await refreshEmailVerificationState(emulatorUser)
-      if (emulatorUser.emailVerified) {
-        authSource = 'emulator'
-        user = emulatorUser
-      }
-    } catch (emulatorError) {
-      // Keep the production verification requirement below if emulator fallback is unavailable.
-    }
-  } else if (!user.emailVerified && authSource === 'emulator' && prodAuth && !isEmulatorAuthActive()) {
-    try {
-      const prodCred = await signInWithEmailAndPassword(prodAuth, normalizedEmail, normalizedPassword)
-      const prodUser = prodCred.user
-      await refreshEmailVerificationState(prodUser)
-      if (prodUser.emailVerified) {
-        authSource = 'production'
-        user = prodUser
-        // Do not leave an unverified emulator session ahead of the verified
-        // account in route guards after the fallback succeeds.
-        if (auth?.currentUser && !auth.currentUser.emailVerified) {
-          await fbSignOut(auth).catch(() => null)
-        }
-      }
-    } catch (prodError) {
-      // ignore production fallback failures here, normal verification flow remains
-    }
-  }
 
   if (!user.emailVerified) {
     throw new Error('auth/email-not-verified: Please verify your email before signing in.')
