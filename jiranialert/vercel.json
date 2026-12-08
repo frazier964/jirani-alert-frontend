@@ -1,6 +1,9 @@
 {
   "functions": {
-    "api/proxy.js": {
+    "api/getUserProfile.js": {
+      "maxDuration": 30
+    },
+    "api/listSystemAnnouncements.js": {
       "maxDuration": 30
     },
     "api/[...path].js": {
@@ -25,10 +28,6 @@
     }
   ],
   "rewrites": [
-    {
-      "source": "/api/:path((?!emergency/trigger$|listEmergencyReports$|proxy$).*)",
-      "destination": "/api/proxy?__backend_path=:path"
-    },
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
