@@ -671,6 +671,9 @@ export async function loginUser({ email, password }) {
           )
           break
         }
+        if (res.status === 404) {
+          continue
+        }
         if (import.meta.env.PROD && !res.ok) {
           backendAuthFailure = new Error(
             'auth/backend-unavailable: The deployed account service is unavailable. Please try again later.',
