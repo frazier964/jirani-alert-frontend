@@ -1,34 +1,10 @@
-let admin
-try {
-  admin = require('firebase-admin')
-} catch {
-  admin = require('../../backend/functions/node_modules/firebase-admin')
-}
-
-function getAdmin() {
-  if (admin.apps.length) return admin
-
-  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || 'jiranialert'
-  const serviceAccountValue = process.env.FIREBASE_SERVICE_ACCOUNT
-  const privateKey = process.env.FIREBASE_ADMIN_PRIVATE_KEY?.replace(/\\n/g, '\n')
-  if (serviceAccountValue) {
-    admin.initializeApp({ credential: admin.credential.cert(JSON.parse(serviceAccountValue)), projectId })
-  } else if (privateKey && process.env.FIREBASE_ADMIN_CLIENT_EMAIL) {
-    admin.initializeApp({
-      credential: admin.credential.cert({ projectId, clientEmail: process.env.FIREBASE_ADMIN_CLIENT_EMAIL, privateKey }),
-      projectId,
-    })
-  } else {
-    admin.initializeApp({ projectId })
-  }
-  return admin
-}
+const { getFirebaseAdmin } = require('./firebase-admin.cjs')
 
 module.exports = async function listEmergencyReports(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   if (req.method !== 'GET') return res.status(405).json({ error: 'Use GET for this endpoint' })
   try {
-    const firebaseAdmin = getAdmin()
+    const firebaseAdmin = getFirebaseAdmin()
     const match = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i)
     if (!match) return res.status(401).json({ error: 'Sign in to view emergency incidents' })
     let user

@@ -1,1 +1,1 @@
-module.exports = require('./[...path].js')
+module.exports = require('../frontend/api/list-system-announcements.cjs')

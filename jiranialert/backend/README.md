@@ -97,7 +97,9 @@ Guest requests are stored in the private `supportRequests` collection. Client Fi
 
 ## Frontend proxy
 
-The frontend uses the same `/api` base in local development and on Vercel. In development, Vite proxies `/api` to the Functions emulator at `http://127.0.0.1:5005/jiranialert/us-central1`. In production, explicit Vercel functions proxy `/api/getUserProfile` and `/api/listSystemAnnouncements` to the deployed Cloud Functions backend. Other existing dedicated Vercel API routes remain unchanged.
+The frontend uses the same `/api` base in local development and on Vercel. In development, Vite proxies `/api` to the Functions emulator at `http://127.0.0.1:5005/jiranialert/us-central1`. In production, Vercel serves `/api/getUserProfile` and `/api/listSystemAnnouncements` directly using Firebase Admin; these two routes do not require Firebase Cloud Functions. Other API routes that use the Functions proxy still require their corresponding Cloud Functions to be deployed.
+
+For these Vercel routes, configure `FIREBASE_SERVICE_ACCOUNT` as a Vercel server-side environment variable containing the Firebase service-account JSON, or configure `FIREBASE_ADMIN_CLIENT_EMAIL`, `FIREBASE_ADMIN_PRIVATE_KEY`, and `FIREBASE_PROJECT_ID`. Do not use a `VITE_` prefix for credentials. Redeploy after adding or changing environment variables. Firebase Admin accesses Firebase Auth and Firestore from the Vercel functions, so the Firebase project still needs to have those services enabled; deploying Cloud Functions is not required for profile lookup or announcements.
 
 Requests should include a Firebase Auth ID token:
 

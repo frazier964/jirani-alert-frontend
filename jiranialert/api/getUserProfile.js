@@ -1,1 +1,1 @@
-module.exports = require('./[...path].js')
+module.exports = require('../frontend/api/get-user-profile.cjs')

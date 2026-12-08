@@ -90,13 +90,21 @@ VITE_FUNCTIONS_BASE=/api
 If not set, it defaults to the above.
 
 Browser builds use the same-origin `/api` proxy even if a direct Functions URL is
-present in `VITE_BACKEND_URL` or `VITE_FUNCTIONS_BASE`. In Vercel, the API proxy
-forwards to `VERCEL_BACKEND_ORIGIN` (or the default Jirani Alert Functions
-origin). Deploy the Functions to the same Firebase project used by the frontend;
-production login fails closed if the profile endpoint rejects the token or
-returns a server error. If the profile endpoint returns 404 because it is not
-deployed, login falls back to the signed-in user's Firestore profile and token
-claims.
+present in `VITE_BACKEND_URL` or `VITE_FUNCTIONS_BASE`. On Vercel,
+`/api/getUserProfile` and `/api/listSystemAnnouncements` use Firebase Admin
+directly and do not depend on Firebase Cloud Functions. Configure one of these
+server-side credential options in the Vercel project settings:
+
+- `FIREBASE_SERVICE_ACCOUNT`: the complete service-account JSON value; or
+- `FIREBASE_ADMIN_CLIENT_EMAIL`, `FIREBASE_ADMIN_PRIVATE_KEY`, and
+  `FIREBASE_PROJECT_ID`.
+
+Do not expose these values through `VITE_` variables. Redeploy after changing
+Vercel environment variables. These endpoints use Firebase Auth and Firestore;
+other API routes may still require deployed Cloud Functions. Production login
+fails closed if the profile endpoint rejects the token or returns a server
+error. If the profile endpoint returns 404 because it is not deployed, login
+falls back to the signed-in user's Firestore profile and token claims.
 
 For local development, Vite proxies `/api` to the emulator at `http://127.0.0.1:5005/jiranialert/us-central1`, so the browser and production deploy both use the same request path.
 

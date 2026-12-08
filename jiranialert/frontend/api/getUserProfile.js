@@ -1,1 +1,3 @@
-export { default } from './[...path].js'
+import getUserProfile from './get-user-profile.cjs'
+
+export default getUserProfile
