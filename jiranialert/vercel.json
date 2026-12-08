@@ -1,5 +1,8 @@
 {
   "functions": {
+    "api/proxy.js": {
+      "maxDuration": 30
+    },
     "api/[...path].js": {
       "maxDuration": 30
     },
@@ -22,6 +25,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/:path((?!emergency/trigger$|listEmergencyReports$|proxy$).*)",
+      "destination": "/api/proxy?__backend_path=:path"
+    },
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"

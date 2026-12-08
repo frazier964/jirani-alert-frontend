@@ -97,7 +97,7 @@ Guest requests are stored in the private `supportRequests` collection. Client Fi
 
 ## Frontend proxy
 
-The frontend uses the same `/api` base in local development and on Vercel. In development, Vite proxies `/api` to the Functions emulator at `http://127.0.0.1:5005/jiranialert/us-central1`. In production, Vercel rewrites `/api/*` to the deployed Cloud Functions backend.
+The frontend uses the same `/api` base in local development and on Vercel. In development, Vite proxies `/api` to the Functions emulator at `http://127.0.0.1:5005/jiranialert/us-central1`. In production, Vercel rewrites backend API paths to its static proxy function, which forwards them to the deployed Cloud Functions backend. Dedicated Vercel routes such as `/api/emergency/trigger` and `/api/listEmergencyReports` are excluded from this proxy rewrite.
 
 Requests should include a Firebase Auth ID token:
 

@@ -19,8 +19,17 @@ function readBody(req) {
 module.exports = async function handler(req, res) {
   try {
     const requestUrl = new URL(req.url, 'http://localhost')
-    const requestedPath = requestUrl.pathname.replace(/^\/api\/?/, '').replace(/^\/+|\/+$/g, '')
-    const targetUrl = `${getBackendOrigin()}/${requestedPath}${requestUrl.search}`
+    const requestedPath = requestUrl.searchParams.get('__backend_path')
+      || requestUrl.pathname.replace(/^\/api\/?/, '').replace(/^\/+|\/+$/g, '')
+    const targetSearch = new URLSearchParams(requestUrl.searchParams)
+    targetSearch.delete('__backend_path')
+    if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(requestedPath)) {
+      res.statusCode = 400
+      res.end(JSON.stringify({ error: 'Invalid backend endpoint' }))
+      return
+    }
+    const query = targetSearch.toString()
+    const targetUrl = `${getBackendOrigin()}/${requestedPath}${query ? `?${query}` : ''}`
     const headers = new Headers()
 
     for (const [key, value] of Object.entries(req.headers)) {
