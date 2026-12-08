@@ -1917,7 +1917,11 @@ async function resolveProfileRole({ userId, email, profile }) {
   if (profileRole) return profileRole
 
   const authUser = await admin.auth().getUser(userId).catch(() => null)
-  const authRole = normalizeRole(authUser?.customClaims?.role) || normalizeRole(authUser?.role)
+  const authRole =
+    normalizeRole(authUser?.customClaims?.role) ||
+    normalizeRole(authUser?.customClaims?.accountType) ||
+    normalizeRole(authUser?.role) ||
+    normalizeRole(authUser?.accountType)
   if (authRole) return authRole
 
   const normalizedEmail = String(email || authUser?.email || '').trim().toLowerCase()

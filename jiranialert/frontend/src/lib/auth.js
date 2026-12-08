@@ -91,6 +91,13 @@ function setCachedRoleForEmail(email, role) {
   }
 }
 
+function getCachedRoleForEmail(email) {
+  const normalizedEmail = String(email || '').trim().toLowerCase()
+  if (!normalizedEmail) return null
+
+  return normalizeAccountRole(getRoleCache()[normalizedEmail])
+}
+
 export function getPreferredUserName(profile) {
   const firstName = String(profile?.firstName || '').trim()
   if (firstName) return firstName
@@ -635,7 +642,9 @@ export async function loginUser({ email, password }) {
   const backendCandidates = BACKEND_URL ? [BACKEND_URL] : []
   try {
     const tokenResult = await user.getIdTokenResult().catch(() => null)
-    tokenRole = normalizeAccountRole(tokenResult?.claims?.role)
+    tokenRole =
+      normalizeAccountRole(tokenResult?.claims?.role) ||
+      normalizeAccountRole(tokenResult?.claims?.accountType)
     const token = tokenResult?.token || await user.getIdToken()
     for (const candidateUrl of backendCandidates) {
       if (!candidateUrl) continue
@@ -762,10 +771,16 @@ export async function loginUser({ email, password }) {
   }
 
   const resolvedProfileRole = resolveAccountRole(profile)
+  const cachedProfileMatchesUser =
+    (cachedProfile?.uid === user.uid || cachedProfile?.id === user.uid) &&
+    getEmailRoleId(cachedProfile?.email) === getEmailRoleId(user.email)
+  const cachedProfileRole = cachedProfileMatchesUser ? resolveAccountRole(cachedProfile) : null
   const resolvedRole =
     resolvedProfileRole ||
     tokenRole ||
-    normalizeAccountRole(user?.role)
+    normalizeAccountRole(user?.role) ||
+    cachedProfileRole ||
+    getCachedRoleForEmail(user.email)
 
   if (!normalizeAccountRole(profile.role) && resolvedRole && (!profile.email || profile.email === user.email)) {
     profile = {
