@@ -591,10 +591,9 @@ export async function loginUser({ email, password }) {
   let authError = null
   let authSource = 'production'
 
-  // The primary and named production apps use the same Firebase project.
-  // Attempt only the provider for the selected environment to avoid duplicate
-  // credential checks and unnecessary Firebase throttling.
-  const authProvider = isEmulatorAuthActive() ? auth : (prodAuth || auth)
+  // Use the Auth instance attached to Firestore so post-login role lookups share
+  // the same authenticated session.
+  const authProvider = auth
   if (authProvider) {
     try {
       cred = await signInWithEmailAndPassword(authProvider, normalizedEmail, normalizedPassword)
@@ -660,10 +659,8 @@ export async function loginUser({ email, password }) {
         )
         const data = await res.json().catch(() => ({}))
         if (res.status === 401) {
-          backendAuthFailure = new Error(
-            'auth/backend-token-rejected: The deployed account service could not verify this sign-in. Please contact support.',
-          )
-          break
+          console.warn('Profile service rejected the token; continuing with the authenticated Firestore fallback.')
+          continue
         }
         if (res.status === 403) {
           backendAuthFailure = new Error(
@@ -675,10 +672,8 @@ export async function loginUser({ email, password }) {
           continue
         }
         if (import.meta.env.PROD && !res.ok) {
-          backendAuthFailure = new Error(
-            'auth/backend-unavailable: The deployed account service is unavailable. Please try again later.',
-          )
-          break
+          console.warn(`Profile service returned ${res.status}; continuing with the authenticated Firestore fallback.`)
+          continue
         }
         if (res.ok && data?.profile) {
           profile = { id: user.uid, email: user.email, ...(data.profile || {}) }
@@ -686,12 +681,9 @@ export async function loginUser({ email, password }) {
           backendSourceUrl = candidateUrl
           break
         }
-      } catch {
+      } catch (error) {
         if (import.meta.env.PROD) {
-          backendAuthFailure = new Error(
-            'auth/backend-unavailable: The deployed account service is unavailable. Please try again later.',
-          )
-          break
+          console.warn('Profile service request failed; continuing with the authenticated Firestore fallback.', error)
         }
       }
     }
@@ -715,11 +707,9 @@ export async function loginUser({ email, password }) {
         // ignore repair failures
       }
     }
-  } catch {
-    if (import.meta.env.PROD && !backendAuthFailure) {
-      backendAuthFailure = new Error(
-        'auth/backend-unavailable: The deployed account service is unavailable. Please try again later.',
-      )
+  } catch (error) {
+    if (import.meta.env.PROD) {
+      console.warn('Could not fetch the backend profile; continuing with the authenticated Firestore fallback.', error)
     }
   }
 
@@ -735,8 +725,8 @@ export async function loginUser({ email, password }) {
         const firestoreProfile = { id: user.uid, email: user.email, ...(snap.data() || {}) }
         profile = { ...profile, ...firestoreProfile }
       }
-    } catch (e) {
-      // ignore
+    } catch (error) {
+      console.warn('Could not load the signed-in user profile from Firestore.', error)
     }
   }
 
@@ -754,8 +744,8 @@ export async function loginUser({ email, password }) {
           accountStatus: profile.accountStatus || (user.emailVerified ? 'active' : 'pending_verification'),
         }
       }
-    } catch (e) {
-      // ignore role index fallback failures
+    } catch (error) {
+      console.warn('Could not load the signed-in user role index from Firestore.', error)
     }
   }
 
@@ -768,8 +758,8 @@ export async function loginUser({ email, password }) {
         const recoveredProfile = { id: user.uid, email: user.email, ...(matchingDoc.data() || {}) }
         profile = { ...profile, ...recoveredProfile }
       }
-    } catch (e) {
-      // ignore email query fallback failures
+    } catch (error) {
+      console.warn('Could not query the signed-in user profile by email.', error)
     }
   }
 
